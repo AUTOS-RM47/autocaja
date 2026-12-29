@@ -137,6 +137,10 @@ create policy "ac_movements_all" on public.ac_movements for all to anon, authent
 drop policy if exists "ac_audit_log_all" on public.ac_audit_log;
 create policy "ac_audit_log_all" on public.ac_audit_log for all to anon, authenticated using (true) with check (true);
 
+grant usage on schema public to anon, authenticated;
+grant all on all tables in schema public to anon, authenticated;
+grant all on all sequences in schema public to anon, authenticated;
+
 -- Activar Tiempo Real (WebSockets) en todas las tablas
 do $$
 declare
