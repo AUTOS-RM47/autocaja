@@ -1,0 +1,13 @@
+{
+  "name": "autocaja",
+  "version": "2.0.0",
+  "description": "Sistema multi-usuario en tiempo real para compraventa de vehículos (Android, iPhone y Notebook) con base de datos SQLite centralizada.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

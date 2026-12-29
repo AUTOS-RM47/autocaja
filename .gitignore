@@ -1,0 +1,6 @@
+data/
+android-app/build/
+desktop-windows/node_modules/
+desktop-windows/dist/
+node_modules/
+*.log

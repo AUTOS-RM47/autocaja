@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: autocaja
+    runtime: node
+    plan: starter
+    buildCommand: "npm --version"
+    startCommand: "node server.js"
+    envVars:
+      - key: PORT
+        value: 3000
+      - key: DATA_DIR
+        value: /var/data/autocaja
+    disk:
+      name: autocaja-data
+      mountPath: /var/data/autocaja
+      sizeGB: 5

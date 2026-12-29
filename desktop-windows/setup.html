@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Conectar AutoCaja — Windows</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0b1120;
+      color: #f1f5f9;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #131c31;
+      border: 1px solid #24324d;
+      border-radius: 14px;
+      padding: 26px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0; font-size: 22px; }
+    p { margin: 8px 0 18px; font-size: 13.5px; color: #94a3b8; line-height: 1.45; }
+    label { display: block; font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #0b1120;
+      color: #ffffff;
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus { border-color: #3b82f6; }
+    button {
+      width: 100%;
+      margin-top: 14px;
+      padding: 11px;
+      border: none;
+      border-radius: 8px;
+      background: #1d4ed8;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #2563eb; }
+    .err { margin-top: 10px; font-size: 12.5px; color: #f87171; display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AutoCaja para Windows</h1>
+    <p>Ingresá la dirección de tu servidor AutoCaja para sincronizar en tiempo real con los celulares de Alfredo Rau y Agustín Moggia.</p>
+    <form id="f">
+      <label for="u">URL del servidor AutoCaja</label>
+      <input id="u" type="url" placeholder="https://tu-autocaja.onrender.com" required />
+      <button type="submit">Conectar</button>
+      <div class="err" id="err"></div>
+    </form>
+  </div>
+  <script>
+    const inp = document.getElementById("u");
+    const err = document.getElementById("err");
+    window.autocajaDesktop.getServerUrl().then((saved) => {
+      if (saved) inp.value = saved;
+    });
+    document.getElementById("f").onsubmit = async (e) => {
+      e.preventDefault();
+      err.style.display = "none";
+      const val = inp.value.trim();
+      if (!val) return;
+      const res = await window.autocajaDesktop.setServerUrl(val);
+      if (res && res.error) {
+        err.textContent = res.error;
+        err.style.display = "block";
+      }
+    };
+  </script>
+</body>
+</html>

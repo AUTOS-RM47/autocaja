@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Descargar e Instalar AutoCaja — Android, iPhone y Windows</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #0b1120;
+      color: #f1f5f9;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      padding: 24px 16px 48px;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; }
+    .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 16px; border-radius: 8px; font-weight: 700; font-size: 14px;
+      text-decoration: none; cursor: pointer; border: 1px solid transparent;
+    }
+    .btn-primary { background: #1d4ed8; color: #ffffff; }
+    .btn-secondary { background: #1e293b; color: #f1f5f9; border-color: #334155; }
+    .grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+    @media (min-width: 768px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+    .card {
+      background: #131c31; border: 1px solid #24324d; border-radius: 14px;
+      padding: 20px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+    }
+    h1 { margin: 0; font-size: 24px; }
+    h2 { margin: 0; font-size: 18px; }
+    p, li { color: #cbd5e1; font-size: 13.5px; line-height: 1.5; }
+    ol { margin: 8px 0 0; padding-left: 18px; }
+    code { background: #0b1120; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+    .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(59,130,246,0.18); color: #93c5fd; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Instalar AutoCaja</h1>
+        <p style="margin:4px 0 0; color:#94a3b8;">Elegí tu dispositivo para descargar o instalar la aplicación conectada en tiempo real.</p>
+      </div>
+      <a href="./" class="btn btn-secondary">← Volver a la app</a>
+    </div>
+
+    <div class="grid">
+      <section class="card">
+        <div>
+          <span class="tag">Android (Celular / Tablet)</span>
+          <h2>Instalador Android (.apk)</h2>
+          <p>Descargá e instalá el archivo <code>AutoCaja.apk</code>. Al abrirlo ya apunta automáticamente a esta dirección:</p>
+          <p><code id="cur-origin">—</code></p>
+          <ol>
+            <li>Tocá <strong>Descargar AutoCaja.apk</strong>.</li>
+            <li>Abrí el archivo descargado y aceptá <em>"Instalar aplicaciones de esta fuente"</em> si Android lo solicita.</li>
+            <li>También podés instalarla sin APK desde Chrome: menú <code>⋮</code> → <strong>Instalar aplicación</strong>.</li>
+          </ol>
+        </div>
+        <a href="./downloads/AutoCaja.apk" download="AutoCaja.apk" class="btn btn-primary">⬇ Descargar AutoCaja.apk</a>
+      </section>
+
+      <section class="card">
+        <div>
+          <span class="tag">Apple (iPhone / iPad)</span>
+          <h2>Instalar en iPhone (iOS)</h2>
+          <p>En iPhone se instala directamente desde Safari sin App Store ni cables, con ícono propio en la pantalla de inicio y pantalla completa:</p>
+          <ol>
+            <li>Abrí esta dirección en <strong>Safari</strong> (no Chrome).</li>
+            <li>Tocá el botón <strong>Compartir</strong> (cuadrado con flecha hacia arriba) en la barra inferior.</li>
+            <li>Elegí <strong>"Agregar a inicio"</strong> (o <em>Add to Home Screen</em>) y tocá <strong>Agregar</strong>.</li>
+          </ol>
+        </div>
+        <a href="./" class="btn btn-secondary">Abrir app en Safari →</a>
+      </section>
+
+      <section class="card">
+        <div>
+          <span class="tag">Notebook Windows</span>
+          <h2>Instalar en Windows</h2>
+          <p>Tenés dos opciones para usarla como programa independiente en tu notebook Windows:</p>
+          <ol>
+            <li><strong>Acceso directo 1-clic:</strong> descargá <code>Instalar-AutoCaja-Windows.bat</code> y ejecutalo.</li>
+            <li><strong>Desde Chrome / Edge:</strong> abrí la app y tocá el ícono <strong>Instalar AutoCaja</strong> en la barra de direcciones (o menú → <em>Aplicaciones → Instalar</em>).</li>
+            <li><strong>Instalador .exe completo:</strong> descargable desde GitHub Actions o compilando <code>desktop-windows</code>.</li>
+          </ol>
+        </div>
+        <a href="./downloads/Instalar-AutoCaja-Windows.bat" download="Instalar-AutoCaja-Windows.bat" class="btn btn-primary">⬇ Descargar instalador Windows (.bat)</a>
+      </section>
+    </div>
+  </div>
+  <script>
+    document.getElementById("cur-origin").textContent = window.location.href.replace(/descargar\.html.*$/i, "").replace(/\/descargar\/?$/i, "/");
+  </script>
+</body>
+</html>

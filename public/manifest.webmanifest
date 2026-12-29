@@ -1,0 +1,20 @@
+{
+  "name": "AutoCaja — Gestión Automotor",
+  "short_name": "AutoCaja",
+  "description": "Control de stock, gastos por vehículo, rentabilidad y cajas compartidas en tiempo real.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#1d4ed8",
+  "lang": "es-AR",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
