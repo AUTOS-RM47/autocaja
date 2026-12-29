@@ -88,8 +88,28 @@ create table if not exists public.ac_movements (
   amount numeric not null,
   box_id text not null,
   vehicle_id text,
+  installment_id text,
   transfer_pair_id text,
   group_id text,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.ac_installments (
+  id text primary key,
+  vehicle_id text not null references public.ac_vehicles(id) on delete cascade,
+  direction text not null, -- 'pagar' (compra) | 'cobrar' (venta)
+  installment_number integer not null default 1,
+  total_installments integer not null default 1,
+  due_date text not null,
+  amount numeric not null,
+  paid_amount numeric not null default 0,
+  status text not null default 'pendiente', -- 'pendiente' | 'pagada'
+  paid_date text,
+  box_id text,
+  notes text default '',
   created_by text,
   created_at timestamptz not null default now(),
   updated_by text,
@@ -114,6 +134,7 @@ alter table public.ac_categories enable row level security;
 alter table public.ac_vehicles enable row level security;
 alter table public.ac_vehicle_photos enable row level security;
 alter table public.ac_movements enable row level security;
+alter table public.ac_installments enable row level security;
 alter table public.ac_audit_log enable row level security;
 
 drop policy if exists "ac_users_all" on public.ac_users;
@@ -134,6 +155,9 @@ create policy "ac_vehicle_photos_all" on public.ac_vehicle_photos for all to ano
 drop policy if exists "ac_movements_all" on public.ac_movements;
 create policy "ac_movements_all" on public.ac_movements for all to anon, authenticated using (true) with check (true);
 
+drop policy if exists "ac_installments_all" on public.ac_installments;
+create policy "ac_installments_all" on public.ac_installments for all to anon, authenticated using (true) with check (true);
+
 drop policy if exists "ac_audit_log_all" on public.ac_audit_log;
 create policy "ac_audit_log_all" on public.ac_audit_log for all to anon, authenticated using (true) with check (true);
 
@@ -146,7 +170,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['ac_users','ac_boxes','ac_categories','ac_vehicles','ac_vehicle_photos','ac_movements','ac_audit_log']
+  foreach t in array array['ac_users','ac_boxes','ac_categories','ac_vehicles','ac_vehicle_photos','ac_movements','ac_installments','ac_audit_log']
   loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);

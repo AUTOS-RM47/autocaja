@@ -119,8 +119,28 @@ create table if not exists public.ac_movements (
   amount numeric not null,
   box_id text not null,
   vehicle_id text,
+  installment_id text,
   transfer_pair_id text,
   group_id text,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.ac_installments (
+  id text primary key,
+  vehicle_id text not null references public.ac_vehicles(id) on delete cascade,
+  direction text not null,
+  installment_number integer not null default 1,
+  total_installments integer not null default 1,
+  due_date text not null,
+  amount numeric not null,
+  paid_amount numeric not null default 0,
+  status text not null default 'pendiente',
+  paid_date text,
+  box_id text,
+  notes text default '',
   created_by text,
   created_at timestamptz not null default now(),
   updated_by text,
@@ -144,6 +164,7 @@ alter table public.ac_categories enable row level security;
 alter table public.ac_vehicles enable row level security;
 alter table public.ac_vehicle_photos enable row level security;
 alter table public.ac_movements enable row level security;
+alter table public.ac_installments enable row level security;
 alter table public.ac_audit_log enable row level security;
 
 drop policy if exists "ac_users_all" on public.ac_users;
@@ -158,6 +179,8 @@ drop policy if exists "ac_vehicle_photos_all" on public.ac_vehicle_photos;
 create policy "ac_vehicle_photos_all" on public.ac_vehicle_photos for all to anon, authenticated using (true) with check (true);
 drop policy if exists "ac_movements_all" on public.ac_movements;
 create policy "ac_movements_all" on public.ac_movements for all to anon, authenticated using (true) with check (true);
+drop policy if exists "ac_installments_all" on public.ac_installments;
+create policy "ac_installments_all" on public.ac_installments for all to anon, authenticated using (true) with check (true);
 drop policy if exists "ac_audit_log_all" on public.ac_audit_log;
 create policy "ac_audit_log_all" on public.ac_audit_log for all to anon, authenticated using (true) with check (true);
 
@@ -168,7 +191,7 @@ grant all on all sequences in schema public to anon, authenticated;
 do $$
 declare t text;
 begin
-  foreach t in array array['ac_users','ac_boxes','ac_categories','ac_vehicles','ac_vehicle_photos','ac_movements','ac_audit_log']
+  foreach t in array array['ac_users','ac_boxes','ac_categories','ac_vehicles','ac_vehicle_photos','ac_movements','ac_installments','ac_audit_log']
   loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);
@@ -231,6 +254,40 @@ insert into public.ac_categories (id, group_key, name, created_by) values
   ('cat_gi5', 'generalIncome', 'Otros ingresos', 'alfredo')
 on conflict (group_key, name) do nothing;`;
 
+  const INSTALLMENTS_MIGRATION_SQL = `alter table public.ac_movements add column if not exists installment_id text;
+
+create table if not exists public.ac_installments (
+  id text primary key,
+  vehicle_id text not null references public.ac_vehicles(id) on delete cascade,
+  direction text not null,
+  installment_number integer not null default 1,
+  total_installments integer not null default 1,
+  due_date text not null,
+  amount numeric not null,
+  paid_amount numeric not null default 0,
+  status text not null default 'pendiente',
+  paid_date text,
+  box_id text,
+  notes text default '',
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.ac_installments enable row level security;
+drop policy if exists "ac_installments_all" on public.ac_installments;
+create policy "ac_installments_all" on public.ac_installments for all to anon, authenticated using (true) with check (true);
+
+grant usage on schema public to anon, authenticated;
+grant all on all tables in schema public to anon, authenticated;
+grant all on all sequences in schema public to anon, authenticated;
+
+do $$ begin
+  alter publication supabase_realtime add table public.ac_installments;
+exception when duplicate_object then null;
+end $$;`;
+
   const uid = (p = "id") => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const nowISO = () => new Date().toISOString();
@@ -239,6 +296,51 @@ on conflict (group_key, name) do nothing;`;
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
   const moneyFmt = (n) => `$ ${Math.abs(Number(n) || 0).toLocaleString("es-AR", { maximumFractionDigits: 2 })}`;
+
+  function addDaysToISO(iso, days) {
+    const parts = String(iso || todayISO()).split("-").map(Number);
+    const d = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+    d.setDate(d.getDate() + days);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function addMonthsToISO(iso, months) {
+    const parts = String(iso || todayISO()).split("-").map(Number);
+    const y = parts[0] || new Date().getFullYear();
+    const m = (parts[1] || 1) - 1;
+    const day = parts[2] || 1;
+    const target = new Date(y, m + months, 1);
+    const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+    target.setDate(Math.min(day, lastDay));
+    return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+  }
+
+  function buildInstallmentSchedule(plan) {
+    if (!plan) return [];
+    const count = Math.max(1, Math.min(120, parseInt(plan.count, 10) || 1));
+    const firstDueDate = String(plan.firstDueDate || addMonthsToISO(todayISO(), 1));
+    const frequency = String(plan.frequency || "mensual");
+    const totalFinanced = round2(plan.totalFinanced);
+    const perInstallment = round2(plan.amountPerInstallment) || (totalFinanced > 0 ? round2(totalFinanced / count) : 0);
+    if (perInstallment <= 0) return [];
+    const rows = [];
+    for (let i = 0; i < count; i++) {
+      let dueDate = firstDueDate;
+      if (i > 0) {
+        if (frequency === "semanal") dueDate = addDaysToISO(firstDueDate, i * 7);
+        else if (frequency === "quincenal") dueDate = addDaysToISO(firstDueDate, i * 15);
+        else dueDate = addMonthsToISO(firstDueDate, i);
+      }
+      rows.push({ installmentNumber: i + 1, totalInstallments: count, dueDate, amount: perInstallment });
+    }
+    return rows;
+  }
+
+  function isMissingInstallmentsError(err) {
+    if (!err) return false;
+    const msg = String(err.message || "").toLowerCase();
+    return err.code === "42P01" || err.code === "PGRST205" || msg.includes("ac_installments") || msg.includes("does not exist") || msg.includes("could not find the table");
+  }
 
   async function hashPinBrowser(pin) {
     const enc = new TextEncoder().encode(`autocaja:${String(pin)}`);
@@ -350,18 +452,31 @@ on conflict (group_key, name) do nothing;`;
 
   async function fetchFullState() {
     const sb = ensureClient();
-    const [uRes, bRes, cRes, vRes, pRes, mRes, aRes] = await Promise.all([
+    const [uRes, bRes, cRes, vRes, pRes, mRes, iRes, aRes] = await Promise.all([
       sb.from("ac_users").select("id,name,initials,color,pin_hash").order("id"),
       sb.from("ac_boxes").select("*").order("created_at", { ascending: true }),
       sb.from("ac_categories").select("*").order("created_at", { ascending: true }),
       sb.from("ac_vehicles").select("*").order("created_at", { ascending: false }),
       sb.from("ac_vehicle_photos").select("*").order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
       sb.from("ac_movements").select("*").order("date", { ascending: false }).order("created_at", { ascending: false }),
+      sb.from("ac_installments").select("*").order("due_date", { ascending: true }).order("installment_number", { ascending: true }),
       sb.from("ac_audit_log").select("*").order("id", { ascending: false }).limit(60)
     ]);
 
     const firstErr = [uRes, bRes, cRes, vRes, pRes, mRes, aRes].find((r) => r.error)?.error;
     if (firstErr) throw new Error(firstErr.message);
+
+    let needsInstallmentsMigration = false;
+    let instRows = [];
+    if (iRes.error) {
+      if (isMissingInstallmentsError(iRes.error)) {
+        needsInstallmentsMigration = true;
+      } else {
+        throw new Error(iRes.error.message);
+      }
+    } else {
+      instRows = iRes.data || [];
+    }
 
     const users = (uRes.data || []).map((u) => ({
       id: u.id, name: u.name, initials: u.initials, color: u.color, hasPin: Boolean(u.pin_hash)
@@ -404,8 +519,18 @@ on conflict (group_key, name) do nothing;`;
     const movements = (mRes.data || []).map((m) => ({
       id: m.id, date: m.date, kind: m.kind, category: m.category, subcategory: m.subcategory || "",
       description: m.description, amount: Number(m.amount) || 0, boxId: m.box_id,
-      vehicleId: m.vehicle_id || null, transferPairId: m.transfer_pair_id || null, groupId: m.group_id || null,
+      vehicleId: m.vehicle_id || null, installmentId: m.installment_id || null,
+      transferPairId: m.transfer_pair_id || null, groupId: m.group_id || null,
       createdBy: m.created_by, createdAt: m.created_at, updatedBy: m.updated_by, updatedAt: m.updated_at
+    }));
+
+    const installments = instRows.map((i) => ({
+      id: i.id, vehicleId: i.vehicle_id, direction: i.direction,
+      installmentNumber: i.installment_number, totalInstallments: i.total_installments,
+      dueDate: i.due_date, amount: Number(i.amount) || 0, paidAmount: Number(i.paid_amount) || 0,
+      status: i.status, paidDate: i.paid_date || null, boxId: i.box_id || null,
+      notes: i.notes || "", createdBy: i.created_by, createdAt: i.created_at,
+      updatedBy: i.updated_by, updatedAt: i.updated_at
     }));
 
     const auditLog = (aRes.data || []).map((a) => ({
@@ -419,11 +544,13 @@ on conflict (group_key, name) do nothing;`;
     return {
       revision: ++revisionCounter,
       isDemo: false,
+      needsInstallmentsMigration,
       users,
       boxes,
       categories,
       vehicles,
       movements,
+      installments,
       auditLog,
       onlineUsers
     };
@@ -446,7 +573,7 @@ on conflict (group_key, name) do nothing;`;
       config: { presence: { key: `${userId || "anon"}_${Math.random().toString(36).slice(2, 6)}` } }
     });
 
-    const tables = ["ac_users", "ac_boxes", "ac_categories", "ac_vehicles", "ac_vehicle_photos", "ac_movements", "ac_audit_log"];
+    const tables = ["ac_users", "ac_boxes", "ac_categories", "ac_vehicles", "ac_vehicle_photos", "ac_movements", "ac_installments", "ac_audit_log"];
     for (const tbl of tables) {
       rtChannel.on("postgres_changes", { event: "*", schema: "public", table: tbl }, () => {
         clearTimeout(debounceTimer);
@@ -531,11 +658,23 @@ on conflict (group_key, name) do nothing;`;
       const purchasePrice = round2(body.purchasePrice);
       const purchaseDate = String(body.purchaseDate || todayISO());
       const splitRows = Array.isArray(body.splitRows) ? body.splitRows.filter((r) => r.boxId && round2(r.amount) > 0) : [];
+      const paidUpfront = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
+      const instPlan = body.installmentsPlan && Number(body.installmentsPlan.count) > 0 ? body.installmentsPlan : null;
+
       if (body.registerCash && purchasePrice > 0) {
-        const sum = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
-        if (!splitRows.length || Math.abs(sum - purchasePrice) > 0.01) {
-          throw new Error("La suma asignada a cajas no coincide con el precio de compra.");
+        if (paidUpfront > purchasePrice + 0.01) {
+          throw new Error("El pago inicial no puede superar el precio de compra.");
         }
+        if (!instPlan && (!splitRows.length || Math.abs(paidUpfront - purchasePrice) > 0.01)) {
+          throw new Error("La suma asignada a cajas no coincide con el precio de compra o falta activar cuotas.");
+        }
+      }
+
+      const schedule = instPlan
+        ? buildInstallmentSchedule({ ...instPlan, totalFinanced: Math.max(0, round2(purchasePrice - (body.registerCash ? paidUpfront : 0))) })
+        : [];
+      if (instPlan && !schedule.length) {
+        throw new Error("Verificá la cantidad y el monto de las cuotas a pagar.");
       }
 
       const newId = uid("veh");
@@ -573,14 +712,30 @@ on conflict (group_key, name) do nothing;`;
         const bMap = new Map((boxesData || []).map((b) => [b.id, b.name]));
         const movRows = splitRows.map((r) => ({
           id: uid("mv"), date: purchaseDate, kind: "egreso", category: "compra_vehiculo", subcategory: "Compra",
-          description: `Compra ${brand} ${model}${plate ? ` (${plate})` : ""}${splitRows.length > 1 ? ` — ${bMap.get(r.boxId) || ""}` : ""}`,
+          description: `Compra ${brand} ${model}${plate ? ` (${plate})` : ""}${schedule.length ? " (Entrega)" : ""}${splitRows.length > 1 ? ` — ${bMap.get(r.boxId) || ""}` : ""}`,
           amount: round2(r.amount), box_id: r.boxId, vehicle_id: newId, group_id: grp,
           created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
         }));
         await sb.from("ac_movements").insert(movRows);
       }
 
-      await addAudit("vehicle", newId, "create", `Ingresó ${brand} ${model}${plate ? ` (${plate})` : ""} a stock`, user);
+      if (schedule.length) {
+        const instRows = schedule.map((row) => ({
+          id: uid("inst"), vehicle_id: newId, direction: "pagar",
+          installment_number: row.installmentNumber, total_installments: row.totalInstallments,
+          due_date: row.dueDate, amount: row.amount, paid_amount: 0, status: "pendiente",
+          notes: String(instPlan.notes || "").trim(), created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
+        }));
+        const { error: iErr } = await sb.from("ac_installments").insert(instRows);
+        if (iErr) {
+          if (isMissingInstallmentsError(iErr)) {
+            throw new Error("El vehículo se guardó, pero falta actualizar Supabase para Cuotas. Tocá 'Actualizar base (Cuotas)' arriba.");
+          }
+          throw new Error(iErr.message);
+        }
+      }
+
+      await addAudit("vehicle", newId, "create", `Ingresó ${brand} ${model}${plate ? ` (${plate})` : ""} a stock${schedule.length ? ` (${schedule.length} cuotas)` : ""}`, user);
       return { ok: true, id: newId, state: await fetchFullState() };
     }
 
@@ -699,9 +854,24 @@ on conflict (group_key, name) do nothing;`;
       const salePrice = round2(body.salePrice);
       const saleDate = String(body.saleDate || todayISO());
       const splitRows = Array.isArray(body.splitRows) ? body.splitRows.filter((r) => r.boxId && round2(r.amount) > 0) : [];
-      const sum = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
-      if (salePrice <= 0 || !splitRows.length || Math.abs(sum - salePrice) > 0.01) {
-        throw new Error("Verificá el precio de venta y los montos por caja.");
+      const paidUpfront = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
+      const instPlan = body.installmentsPlan && Number(body.installmentsPlan.count) > 0 ? body.installmentsPlan : null;
+
+      if (salePrice <= 0) {
+        throw new Error("Ingresá un precio de venta válido.");
+      }
+      if (paidUpfront > salePrice + 0.01) {
+        throw new Error("El cobro inicial no puede superar el precio de venta.");
+      }
+      if (!instPlan && (!splitRows.length || Math.abs(paidUpfront - salePrice) > 0.01)) {
+        throw new Error("La suma cobrada en cajas debe coincidir con el precio de venta o activar cuotas por el saldo.");
+      }
+
+      const schedule = instPlan
+        ? buildInstallmentSchedule({ ...instPlan, totalFinanced: Math.max(0, round2(salePrice - paidUpfront)) })
+        : [];
+      if (instPlan && !schedule.length) {
+        throw new Error("Verificá la cantidad y el monto de las cuotas a cobrar.");
       }
 
       const movsToInsert = [];
@@ -714,25 +884,46 @@ on conflict (group_key, name) do nothing;`;
         });
       }
 
-      const { data: boxesData } = await sb.from("ac_boxes").select("id,name");
-      const bMap = new Map((boxesData || []).map((b) => [b.id, b.name]));
-      const grp = splitRows.length > 1 ? uid("grp") : null;
-      for (const r of splitRows) {
-        movsToInsert.push({
-          id: uid("mv"), date: saleDate, kind: "ingreso", category: "venta_vehiculo", subcategory: "Venta",
-          description: `Venta ${v.brand} ${v.model}${v.plate ? ` (${v.plate})` : ""}${splitRows.length > 1 ? ` — ${bMap.get(r.boxId) || ""}` : ""}`,
-          amount: round2(r.amount), box_id: r.boxId, vehicle_id: vehId, group_id: grp,
-          created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
-        });
+      if (splitRows.length) {
+        const { data: boxesData } = await sb.from("ac_boxes").select("id,name");
+        const bMap = new Map((boxesData || []).map((b) => [b.id, b.name]));
+        const grp = splitRows.length > 1 ? uid("grp") : null;
+        for (const r of splitRows) {
+          movsToInsert.push({
+            id: uid("mv"), date: saleDate, kind: "ingreso", category: "venta_vehiculo", subcategory: "Venta",
+            description: `Venta ${v.brand} ${v.model}${v.plate ? ` (${v.plate})` : ""}${schedule.length ? " (Entrega)" : ""}${splitRows.length > 1 ? ` — ${bMap.get(r.boxId) || ""}` : ""}`,
+            amount: round2(r.amount), box_id: r.boxId, vehicle_id: vehId, group_id: grp,
+            created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
+          });
+        }
       }
-      await sb.from("ac_movements").insert(movsToInsert);
+      if (movsToInsert.length) {
+        await sb.from("ac_movements").insert(movsToInsert);
+      }
+
+      if (schedule.length) {
+        const instRows = schedule.map((row) => ({
+          id: uid("inst"), vehicle_id: vehId, direction: "cobrar",
+          installment_number: row.installmentNumber, total_installments: row.totalInstallments,
+          due_date: row.dueDate, amount: row.amount, paid_amount: 0, status: "pendiente",
+          notes: String(instPlan.notes || "").trim(), created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
+        }));
+        const { error: iErr } = await sb.from("ac_installments").insert(instRows);
+        if (iErr) {
+          if (isMissingInstallmentsError(iErr)) {
+            throw new Error("La venta se registró, pero falta actualizar Supabase para Cuotas. Tocá 'Actualizar base (Cuotas)' arriba.");
+          }
+          throw new Error(iErr.message);
+        }
+      }
+
       await sb.from("ac_vehicles").update({
         status: "vendido", sale_date: saleDate, sale_price: salePrice,
         buyer_name: String(body.buyerName || "").trim(), buyer_dni: String(body.buyerDni || "").trim(),
         buyer_phone: String(body.buyerPhone || "").trim(), sale_notes: String(body.saleNotes || "").trim(),
         updated_by: user.id, updated_at: ts
       }).eq("id", vehId);
-      await addAudit("vehicle", vehId, "sell", `Vendió ${v.brand} ${v.model}${v.plate ? ` (${v.plate})` : ""} por ${moneyFmt(salePrice)}`, user);
+      await addAudit("vehicle", vehId, "sell", `Vendió ${v.brand} ${v.model}${v.plate ? ` (${v.plate})` : ""} por ${moneyFmt(salePrice)}${schedule.length ? ` (${schedule.length} cuotas)` : ""}`, user);
       return { ok: true, state: await fetchFullState() };
     }
 
@@ -741,7 +932,10 @@ on conflict (group_key, name) do nothing;`;
     if (revM && method === "POST") {
       const vehId = decodeURIComponent(revM[1]);
       const { data: v } = await sb.from("ac_vehicles").select("brand,model").eq("id", vehId).single();
-      await sb.from("ac_movements").delete().eq("vehicle_id", vehId).eq("category", "venta_vehiculo");
+      await sb.from("ac_movements").delete().eq("vehicle_id", vehId).in("category", ["venta_vehiculo", "cobro_cuota_venta"]);
+      try {
+        await sb.from("ac_installments").delete().eq("vehicle_id", vehId).eq("direction", "cobrar");
+      } catch (_) {}
       await sb.from("ac_vehicles").update({
         status: "disponible", sale_date: null, sale_price: null, buyer_name: null, buyer_dni: null, buyer_phone: null, sale_notes: null,
         updated_by: user.id, updated_at: ts
@@ -828,7 +1022,107 @@ on conflict (group_key, name) do nothing;`;
       if (!ex) throw new Error("Movimiento no encontrado.");
       if (ex.transfer_pair_id) await sb.from("ac_movements").delete().eq("transfer_pair_id", ex.transfer_pair_id);
       else await sb.from("ac_movements").delete().eq("id", mvId);
+      if (ex.installment_id) {
+        try {
+          await sb.from("ac_installments").update({
+            status: "pendiente", paid_amount: 0, paid_date: null, box_id: null, updated_by: user.id, updated_at: ts
+          }).eq("id", ex.installment_id);
+        } catch (_) {}
+      }
       await addAudit("movement", mvId, "delete", `Eliminó movimiento "${ex.description}" (${moneyFmt(ex.amount)})`, user);
+      return { ok: true, state: await fetchFullState() };
+    }
+
+    // Installments (Cuotas)
+    if (method === "POST" && pathname === "/api/installments") {
+      const vehicleId = String(body.vehicleId || "");
+      const { data: v } = await sb.from("ac_vehicles").select("id,brand,model,plate").eq("id", vehicleId).single();
+      if (!v) throw new Error("Vehículo no encontrado.");
+      const direction = body.direction === "pagar" ? "pagar" : "cobrar";
+      const notes = String(body.notes || "").trim();
+
+      let rowsToInsert = [];
+      if (body.plan && Number(body.plan.count) > 0) {
+        rowsToInsert = buildInstallmentSchedule(body.plan);
+      } else {
+        const amount = round2(body.amount);
+        const dueDate = String(body.dueDate || todayISO());
+        if (amount <= 0) throw new Error("Ingresá un monto válido para la cuota.");
+        const { count: exCount } = await sb.from("ac_installments").select("id", { count: "exact", head: true }).eq("vehicle_id", vehicleId).eq("direction", direction);
+        const existingCount = exCount || 0;
+        const n = Number(body.installmentNumber) || (existingCount + 1);
+        const tot = Number(body.totalInstallments) || Math.max(n, existingCount + 1);
+        rowsToInsert = [{ installmentNumber: n, totalInstallments: tot, dueDate, amount }];
+      }
+      if (!rowsToInsert.length) throw new Error("Verificá la cantidad y el monto de las cuotas.");
+
+      const instRows = rowsToInsert.map((r) => ({
+        id: uid("inst"), vehicle_id: vehicleId, direction,
+        installment_number: r.installmentNumber, total_installments: r.totalInstallments,
+        due_date: r.dueDate, amount: r.amount, paid_amount: 0, status: "pendiente",
+        notes, created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
+      }));
+      const { error: iErr } = await sb.from("ac_installments").insert(instRows);
+      if (iErr) {
+        if (isMissingInstallmentsError(iErr)) {
+          throw new Error("Falta actualizar Supabase para Cuotas. Tocá 'Actualizar base (Cuotas)' arriba.");
+        }
+        throw new Error(iErr.message);
+      }
+      await addAudit("installment", vehicleId, "create", `Agregó ${rowsToInsert.length} cuota(s) a ${direction === "cobrar" ? "cobrar" : "pagar"} en ${v.brand} ${v.model}`, user);
+      return { ok: true, state: await fetchFullState() };
+    }
+
+    const instSettleM = pathname.match(/^\/api\/installments\/([^/]+)\/settle$/);
+    if (instSettleM && method === "POST") {
+      const instId = decodeURIComponent(instSettleM[1]);
+      const { data: inst } = await sb.from("ac_installments").select("*").eq("id", instId).single();
+      if (!inst) throw new Error("Cuota no encontrada.");
+      if (inst.status !== "pendiente") throw new Error("Esta cuota ya fue registrada.");
+
+      const boxId = String(body.boxId || "");
+      const { data: bx } = await sb.from("ac_boxes").select("name").eq("id", boxId).single();
+      if (!bx) throw new Error("Elegí una caja válida.");
+
+      const { data: v } = await sb.from("ac_vehicles").select("brand,model,plate").eq("id", inst.vehicle_id).single();
+      const paidAmount = round2(body.amount) > 0 ? round2(body.amount) : round2(inst.amount);
+      const paidDate = String(body.date || todayISO());
+      const isCobrar = inst.direction === "cobrar";
+      const newStatus = isCobrar ? "cobrada" : "pagada";
+      const kind = isCobrar ? "ingreso" : "egreso";
+      const category = isCobrar ? "cobro_cuota_venta" : "pago_cuota_compra";
+      const subcat = isCobrar ? "Cobro cuota venta" : "Pago cuota compra";
+      const vehLabel = v ? `${v.brand} ${v.model}${v.plate ? ` (${v.plate})` : ""}` : "Vehículo";
+      const description = String(body.description || "").trim() || `${isCobrar ? "Cobro" : "Pago"} cuota ${inst.installment_number}/${inst.total_installments} — ${vehLabel}`;
+      const notes = body.notes !== undefined ? String(body.notes || "").trim() : (inst.notes || "");
+      const mvId = uid("mv");
+
+      const { error: mErr } = await sb.from("ac_movements").insert({
+        id: mvId, date: paidDate, kind, category, subcategory: subcat, description, amount: paidAmount,
+        box_id: boxId, vehicle_id: inst.vehicle_id, installment_id: inst.id,
+        created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
+      });
+      if (mErr) throw new Error(mErr.message);
+
+      const { error: uErr } = await sb.from("ac_installments").update({
+        status: newStatus, paid_amount: paidAmount, paid_date: paidDate, box_id: boxId, notes,
+        updated_by: user.id, updated_at: ts
+      }).eq("id", inst.id);
+      if (uErr) throw new Error(uErr.message);
+
+      await addAudit("installment", inst.id, "settle", `${isCobrar ? "Cobró" : "Pagó"} cuota ${inst.installment_number}/${inst.total_installments} de ${vehLabel} (${moneyFmt(paidAmount)}) en ${bx.name}`, user);
+      return { ok: true, movementId: mvId, state: await fetchFullState() };
+    }
+
+    const instM = pathname.match(/^\/api\/installments\/([^/]+)$/);
+    if (instM && method === "DELETE") {
+      const instId = decodeURIComponent(instM[1]);
+      const { data: inst } = await sb.from("ac_installments").select("*").eq("id", instId).single();
+      if (!inst) throw new Error("Cuota no encontrada.");
+      const { data: v } = await sb.from("ac_vehicles").select("brand,model").eq("id", inst.vehicle_id).single();
+      await sb.from("ac_movements").delete().eq("installment_id", instId);
+      await sb.from("ac_installments").delete().eq("id", instId);
+      await addAudit("installment", instId, "delete", `Eliminó cuota ${inst.installment_number}/${inst.total_installments}${v ? ` de ${v.brand} ${v.model}` : ""}`, user);
       return { ok: true, state: await fetchFullState() };
     }
 
@@ -902,6 +1196,7 @@ on conflict (group_key, name) do nothing;`;
     if (method === "POST" && pathname === "/api/reset-empty") {
       const { data: phs } = await sb.from("ac_vehicle_photos").select("storage_path");
       if (phs && phs.length) await sb.storage.from("vehicle-photos").remove(phs.map((p) => p.storage_path));
+      try { await sb.from("ac_installments").delete().neq("id", ""); } catch (_) {}
       await sb.from("ac_vehicle_photos").delete().neq("id", "");
       await sb.from("ac_movements").delete().neq("id", "");
       await sb.from("ac_vehicles").delete().neq("id", "");
@@ -952,6 +1247,7 @@ on conflict (group_key, name) do nothing;`;
       }
       const { data: phs } = await sb.from("ac_vehicle_photos").select("storage_path");
       if (phs && phs.length) await sb.storage.from("vehicle-photos").remove(phs.map((p) => p.storage_path));
+      try { await sb.from("ac_installments").delete().neq("id", ""); } catch (_) {}
       await sb.from("ac_vehicle_photos").delete().neq("id", "");
       await sb.from("ac_movements").delete().neq("id", "");
       await sb.from("ac_vehicles").delete().neq("id", "");
@@ -1007,9 +1303,21 @@ on conflict (group_key, name) do nothing;`;
         await sb.from("ac_movements").insert(backup.movements.map((m) => ({
           id: m.id || uid("mv"), date: m.date || todayISO(), kind: m.kind, category: m.category,
           subcategory: m.subcategory || "", description: m.description || "", amount: round2(m.amount),
-          box_id: m.boxId, vehicle_id: m.vehicleId || null, transfer_pair_id: m.transferPairId || null, group_id: m.groupId || null,
+          box_id: m.boxId, vehicle_id: m.vehicleId || null, installment_id: m.installmentId || null,
+          transfer_pair_id: m.transferPairId || null, group_id: m.groupId || null,
           created_by: m.createdBy || user.id, updated_by: m.updatedBy || user.id
         })));
+      }
+      if (Array.isArray(backup.installments) && backup.installments.length) {
+        try {
+          await sb.from("ac_installments").insert(backup.installments.map((inst) => ({
+            id: inst.id || uid("inst"), vehicle_id: inst.vehicleId, direction: inst.direction || "cobrar",
+            installment_number: inst.installmentNumber || 1, total_installments: inst.totalInstallments || 1,
+            due_date: inst.dueDate || todayISO(), amount: round2(inst.amount), paid_amount: round2(inst.paidAmount),
+            status: inst.status || "pendiente", paid_date: inst.paidDate || null, box_id: inst.boxId || null,
+            notes: inst.notes || "", created_by: inst.createdBy || user.id, updated_by: inst.updatedBy || user.id
+          })));
+        } catch (_) {}
       }
       await addAudit("backup", null, "update", "Restauró respaldo JSON", user);
       return { ok: true, state: await fetchFullState() };
@@ -1048,6 +1356,7 @@ on conflict (group_key, name) do nothing;`;
 
   window.AutoCajaSupabase = {
     SETUP_SQL_TEXT,
+    INSTALLMENTS_MIGRATION_SQL,
     getConfig: readSavedConfig,
     clearConfig: () => {
       localStorage.removeItem(SB_CFG_KEY);

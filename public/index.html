@@ -582,6 +582,9 @@
         <button type="button" class="nav-tab" data-tab="stock">
           Stock <span id="nav-count-disponibles" class="badge badge-disponible" style="padding:0.08rem 0.45rem;">0</span>
         </button>
+        <button type="button" class="nav-tab" data-tab="cuotas">
+          Cuotas <span id="nav-count-cuotas" class="badge badge-vendido" style="padding:0.08rem 0.45rem;">0</span>
+        </button>
         <button type="button" class="nav-tab" data-tab="cajas">
           Cajas <span id="nav-count-cajas" class="badge badge-vendido" style="padding:0.08rem 0.45rem;">0</span>
         </button>
@@ -604,10 +607,22 @@
     </div>
   </div>
 
+  <!-- Supabase Cuotas Migration Banner -->
+  <div id="cuotas-migration-banner" class="hidden no-print" style="border-bottom:1px solid color-mix(in srgb, var(--warning) 40%, var(--border)); background-color:color-mix(in srgb, var(--warning) 12%, var(--card));">
+    <div class="container-main" style="padding-top:0.5rem; padding-bottom:0.5rem; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem; font-size:0.78rem;">
+      <div>
+        <strong style="color:var(--warning);">Nueva función Cuotas:</strong>
+        <span style="color:var(--foreground);">Falta pegar el SQL corto en Supabase para guardar planes de cuotas.</span>
+      </div>
+      <button type="button" id="btn-open-cuotas-sql" class="btn btn-primary btn-sm">Actualizar base (Cuotas)</button>
+    </div>
+  </div>
+
   <!-- Main Views -->
   <main class="container-main" style="padding-top:1.15rem; padding-bottom:1rem;">
     <section id="view-resumen"></section>
     <section id="view-stock" class="hidden"></section>
+    <section id="view-cuotas" class="hidden"></section>
     <section id="view-cajas" class="hidden"></section>
     <section id="view-movimientos" class="hidden"></section>
   </main>
@@ -621,6 +636,10 @@
     <button type="button" class="mobile-nav-btn" data-tab="stock">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
       Stock (<span id="mob-count-disp">0</span>)
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="cuotas">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      Cuotas (<span id="mob-count-cuotas">0</span>)
     </button>
     <button type="button" class="mobile-nav-btn" data-tab="cajas">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
@@ -686,6 +705,7 @@
     let state = {
       revision: 0,
       isDemo: false,
+      needsInstallmentsMigration: false,
       users: [
         { id: "alfredo", name: "Alfredo Rau", initials: "AR", color: "#d97706", hasPin: false },
         { id: "agustin", name: "Agustín Moggia", initials: "AM", color: "#0284c7", hasPin: false }
@@ -694,6 +714,7 @@
       categories: { vehicleExpense: [], generalExpense: [], generalIncome: [] },
       vehicles: [],
       movements: [],
+      installments: [],
       auditLog: [],
       onlineUsers: []
     };
@@ -711,6 +732,8 @@
       stockType: "todos",
       stockSort: "recientes",
       stockView: "cards",
+      cuotasFilter: "pendientes",
+      cuotasSearch: "",
       movBox: "todas",
       movKind: "todos",
       movCat: "todas",
@@ -1109,11 +1132,63 @@
       return { expenses, expensesTotal, purchase, totalCost, salePrice, suggested, netProfit, roi, projectedProfit, days };
     }
 
+    function getVehicleInstallmentsSummary(vehicleId) {
+      const today = todayISO();
+      const all = (state.installments || []).filter((i) => i.vehicleId === vehicleId);
+      const toPay = all.filter((i) => i.direction === "pagar");
+      const toCollect = all.filter((i) => i.direction === "cobrar");
+      const pendingPay = toPay.filter((i) => i.status === "pendiente");
+      const pendingCollect = toCollect.filter((i) => i.status === "pendiente");
+      const pendingPaySum = round2(pendingPay.reduce((s, i) => s + (Number(i.amount) || 0), 0));
+      const pendingCollectSum = round2(pendingCollect.reduce((s, i) => s + (Number(i.amount) || 0), 0));
+      const paidPaySum = round2(toPay.filter((i) => i.status !== "pendiente").reduce((s, i) => s + (Number(i.paidAmount || i.amount) || 0), 0));
+      const collectedSum = round2(toCollect.filter((i) => i.status !== "pendiente").reduce((s, i) => s + (Number(i.paidAmount || i.amount) || 0), 0));
+      const overdueCount = all.filter((i) => i.status === "pendiente" && (i.dueDate || "") < today).length;
+      return { all, toPay, toCollect, pendingPay, pendingCollect, pendingPaySum, pendingCollectSum, paidPaySum, collectedSum, overdueCount };
+    }
+
+    function addDaysISO(iso, days) {
+      const parts = String(iso || todayISO()).split("-").map(Number);
+      const d = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+      d.setDate(d.getDate() + days);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function addMonthsISO(iso, months) {
+      const parts = String(iso || todayISO()).split("-").map(Number);
+      const y = parts[0] || new Date().getFullYear();
+      const m = (parts[1] || 1) - 1;
+      const day = parts[2] || 1;
+      const target = new Date(y, m + months, 1);
+      const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+      target.setDate(Math.min(day, lastDay));
+      return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+    }
+
+    function buildSchedulePreviewRows({ count, firstDueDate, frequency, amountPerInstallment }) {
+      const n = Math.max(1, Math.min(120, parseInt(count, 10) || 1));
+      const amt = round2(amountPerInstallment);
+      if (amt <= 0) return [];
+      const rows = [];
+      for (let i = 0; i < n; i++) {
+        let dueDate = firstDueDate || addMonthsISO(todayISO(), 1);
+        if (i > 0) {
+          if (frequency === "semanal") dueDate = addDaysISO(dueDate, i * 7);
+          else if (frequency === "quincenal") dueDate = addDaysISO(dueDate, i * 15);
+          else dueDate = addMonthsISO(dueDate, i);
+        }
+        rows.push({ n: i + 1, total: n, dueDate, amount: amt });
+      }
+      return rows;
+    }
+
     function categoryLabel(m) {
       const map = {
         compra_vehiculo: "Compra vehículo",
+        pago_cuota_compra: "Pago cuota compra",
         gasto_vehiculo: m.subcategory || "Gasto vehículo",
         venta_vehiculo: "Venta vehículo",
+        cobro_cuota_venta: "Cobro cuota venta",
         transferencia: "Transferencia",
         aporte: m.subcategory || "Aporte de socio",
         retiro: m.subcategory || "Retiro de socio",
@@ -1307,15 +1382,31 @@
     // =========================================================================
     // SPLIT PAYMENT COMPONENT
     // =========================================================================
-    function createSplitEditor({ container, getTargetTotal, initialRows = null }) {
+    function createSplitEditor({ container, getTargetTotal, initialRows = null, onChange = null }) {
       let rows = initialRows && initialRows.length
         ? initialRows.map((r) => ({ boxId: r.boxId, amount: r.amount }))
         : [{ boxId: state.boxes[0]?.id || "", amount: "" }];
+      let partialMode = false;
+
+      function statusInfo(target, sum) {
+        const diff = round2(target - sum);
+        if (partialMode) {
+          if (diff < -0.01) {
+            return { color: "var(--error)", text: `Excede el total por: ${fmtMoney(Math.abs(diff))}` };
+          }
+          return { color: "var(--primary)", text: `Entrega: ${fmtMoney(sum)} · Saldo en cuotas: ${fmtMoney(Math.max(0, diff))}` };
+        }
+        return {
+          color: Math.abs(diff) <= 0.01 ? "var(--success)" : "var(--warning)",
+          text: Math.abs(diff) <= 0.01 ? `Asignado exacto: ${fmtMoney(sum)}` : diff > 0 ? `Falta asignar: ${fmtMoney(diff)}` : `Excede por: ${fmtMoney(Math.abs(diff))}`
+        };
+      }
 
       function render() {
         const target = round2(getTargetTotal());
         const sum = round2(rows.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0));
         const diff = round2(target - sum);
+        const info = statusInfo(target, sum);
 
         container.innerHTML = `
           <div style="display:flex; flex-direction:column; gap:0.5rem;">
@@ -1333,15 +1424,23 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="${container.id}-add">+ Dividir en otra caja</button>
                 <button type="button" class="btn btn-ghost btn-sm ${diff > 0.01 ? "" : "hidden"}" style="color:var(--primary);" id="${container.id}-fill">Completar ${fmtMoney(diff)}</button>
               </div>
-              <div class="tabular-nums" id="${container.id}-status" style="font-weight:700; color:${Math.abs(diff) <= 0.01 ? "var(--success)" : "var(--warning)"};">
-                ${Math.abs(diff) <= 0.01 ? `Asignado exacto: ${fmtMoney(sum)}` : diff > 0 ? `Falta asignar: ${fmtMoney(diff)}` : `Excede por: ${fmtMoney(Math.abs(diff))}`}
+              <div class="tabular-nums" id="${container.id}-status" style="font-weight:700; color:${info.color};">
+                ${info.text}
               </div>
             </div>
           </div>
         `;
         container.querySelectorAll("[data-split-box]").forEach((s) => s.onchange = () => { rows[+s.dataset.splitBox].boxId = s.value; });
-        container.querySelectorAll("[data-split-amt]").forEach((i) => i.oninput = () => { rows[+i.dataset.splitAmt].amount = i.value; updateStatusOnly(); });
-        container.querySelectorAll("[data-split-del]").forEach((b) => b.onclick = () => { rows.splice(+b.dataset.splitDel, 1); render(); });
+        container.querySelectorAll("[data-split-amt]").forEach((i) => i.oninput = () => {
+          rows[+i.dataset.splitAmt].amount = i.value;
+          updateStatusOnly();
+          if (onChange) onChange(getSum());
+        });
+        container.querySelectorAll("[data-split-del]").forEach((b) => b.onclick = () => {
+          rows.splice(+b.dataset.splitDel, 1);
+          render();
+          if (onChange) onChange(getSum());
+        });
         container.querySelector(`#${container.id}-add`).onclick = () => {
           const used = new Set(rows.map((r) => r.boxId));
           const next = state.boxes.find((b) => !used.has(b.id)) || state.boxes[0];
@@ -1349,23 +1448,30 @@
           const rem = Math.max(0, round2(getTargetTotal() - curSum));
           rows.push({ boxId: next?.id || "", amount: rem > 0 ? String(rem) : "" });
           render();
+          if (onChange) onChange(getSum());
         };
         container.querySelector(`#${container.id}-fill`).onclick = () => {
           const last = rows[rows.length - 1];
           const others = round2(rows.slice(0, -1).reduce((s, r) => s + (parseFloat(r.amount) || 0), 0));
           last.amount = String(Math.max(0, round2(getTargetTotal() - others)));
           render();
+          if (onChange) onChange(getSum());
         };
+      }
+
+      function getSum() {
+        return round2(rows.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0));
       }
 
       function updateStatusOnly() {
         const target = round2(getTargetTotal());
-        const sum = round2(rows.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0));
+        const sum = getSum();
         const diff = round2(target - sum);
+        const info = statusInfo(target, sum);
         const st = container.querySelector(`#${container.id}-status`);
         if (st) {
-          st.style.color = Math.abs(diff) <= 0.01 ? "var(--success)" : "var(--warning)";
-          st.textContent = Math.abs(diff) <= 0.01 ? `Asignado exacto: ${fmtMoney(sum)}` : diff > 0 ? `Falta asignar: ${fmtMoney(diff)}` : `Excede por: ${fmtMoney(Math.abs(diff))}`;
+          st.style.color = info.color;
+          st.textContent = info.text;
         }
         const fill = container.querySelector(`#${container.id}-fill`);
         if (fill) {
@@ -1383,7 +1489,13 @@
             if (inp) inp.value = rows[0].amount;
           }
           updateStatusOnly();
+          if (onChange) onChange(getSum());
         },
+        setPartialMode(enabled) {
+          partialMode = Boolean(enabled);
+          updateStatusOnly();
+        },
+        getSum,
         getRows() {
           return rows.map((r) => ({ boxId: r.boxId, amount: round2(parseFloat(r.amount) || 0) })).filter((r) => r.boxId && r.amount > 0);
         }
@@ -1545,7 +1657,7 @@
     function switchTab(tab) {
       activeTab = tab;
       document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-      ["resumen", "stock", "cajas", "movimientos"].forEach((t) => {
+      ["resumen", "stock", "cuotas", "cajas", "movimientos"].forEach((t) => {
         document.getElementById(`view-${t}`).classList.toggle("hidden", t !== tab);
       });
       renderAll();
@@ -1553,8 +1665,13 @@
 
     function updateHeaderChrome() {
       const disp = state.vehicles.filter((v) => v.status === "disponible").length;
+      const pendCuotas = (state.installments || []).filter((i) => i.status === "pendiente").length;
       document.getElementById("nav-count-disponibles").textContent = String(disp);
       document.getElementById("mob-count-disp").textContent = String(disp);
+      const navC = document.getElementById("nav-count-cuotas");
+      const mobC = document.getElementById("mob-count-cuotas");
+      if (navC) navC.textContent = String(pendCuotas);
+      if (mobC) mobC.textContent = String(pendCuotas);
       document.getElementById("nav-count-cajas").textContent = String(state.boxes.length);
 
       const u = getCurrentUser();
@@ -1577,12 +1694,15 @@
 
       const dismissed = localStorage.getItem(BANNER_DISMISSED_KEY) === "1";
       document.getElementById("demo-banner").classList.toggle("hidden", !(state.isDemo && !dismissed));
+      const migBanner = document.getElementById("cuotas-migration-banner");
+      if (migBanner) migBanner.classList.toggle("hidden", !state.needsInstallmentsMigration);
     }
 
     function renderAll() {
       updateHeaderChrome();
       if (activeTab === "resumen") renderResumen();
       if (activeTab === "stock") renderStock();
+      if (activeTab === "cuotas") renderCuotas();
       if (activeTab === "cajas") renderCajas();
       if (activeTab === "movimientos") renderMovimientos();
     }
@@ -1603,6 +1723,14 @@
       }, 0));
       const gananciaRealizada = round2(vendidos.reduce((s, v) => s + (getVehicleFinancials(v).netProfit || 0), 0));
       const ventasTotal = round2(vendidos.reduce((s, v) => s + (Number(v.salePrice) || 0), 0));
+
+      const today = todayISO();
+      const pendingInst = (state.installments || []).filter((i) => i.status === "pendiente");
+      const instCobrar = pendingInst.filter((i) => i.direction === "cobrar");
+      const instPagar = pendingInst.filter((i) => i.direction === "pagar");
+      const instCobrarTotal = round2(instCobrar.reduce((s, i) => s + (Number(i.amount) || 0), 0));
+      const instPagarTotal = round2(instPagar.reduce((s, i) => s + (Number(i.amount) || 0), 0));
+      const instOverdue = pendingInst.filter((i) => (i.dueDate || "") < today).length;
 
       const currentYM = todayISO().slice(0, 7);
       let ingMes = 0, egMes = 0;
@@ -1681,6 +1809,18 @@
               </div>
             </div>
           </div>
+
+          ${pendingInst.length > 0 ? `
+            <div class="surface-card" style="padding:0.85rem 1rem; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.75rem;">
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:1rem; font-size:0.8rem;">
+                <div style="font-weight:800;">Cuotas Pendientes</div>
+                <div>A cobrar: <strong class="tabular-nums" style="color:var(--success);">${fmtMoney(instCobrarTotal)}</strong> <span style="color:var(--muted-foreground);">(${instCobrar.length})</span></div>
+                <div>A pagar: <strong class="tabular-nums" style="color:var(--error);">${fmtMoney(instPagarTotal)}</strong> <span style="color:var(--muted-foreground);">(${instPagar.length})</span></div>
+                ${instOverdue > 0 ? `<span class="badge badge-egreso">${instOverdue} vencida(s)</span>` : ""}
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="res-go-cuotas">Gestionar Cuotas →</button>
+            </div>
+          ` : ""}
 
           <!-- Cajas Rápidas -->
           <div class="surface-card" style="padding:1rem;">
@@ -1817,6 +1957,7 @@
       el.querySelector("#res-btn-new-box")?.addEventListener("click", () => openBoxModal());
       el.querySelector("#res-go-stock")?.addEventListener("click", () => { ui.stockStatus = "disponible"; switchTab("stock"); });
       el.querySelector("#res-go-vendidos")?.addEventListener("click", () => { ui.stockStatus = "vendido"; switchTab("stock"); });
+      el.querySelector("#res-go-cuotas")?.addEventListener("click", () => switchTab("cuotas"));
       el.querySelector("#res-go-movs")?.addEventListener("click", () => switchTab("movimientos"));
       el.querySelector("#res-empty-add-veh")?.addEventListener("click", () => openVehicleModal());
       el.querySelectorAll("[data-jump-box]").forEach((b) => b.onclick = () => { ui.movBox = b.dataset.jumpBox; switchTab("movimientos"); });
@@ -1996,6 +2137,7 @@
             const isVend = v.status === "vendido";
             const photos = v.photos || [];
             const cover = photos[0];
+            const instSum = getVehicleInstallmentsSummary(v.id);
             return `
               <article class="surface-card card-hover" style="display:flex; flex-direction:column; overflow:hidden;">
                 <div data-open-vehicle="${esc(v.id)}" style="position:relative; height:160px; width:100%; overflow:hidden; cursor:pointer; border-bottom:1px solid var(--border); background-color:color-mix(in srgb, var(--foreground) 4%, var(--card));">
@@ -2061,6 +2203,18 @@
                       <div style="display:flex; justify-content:space-between;">
                         <span style="color:var(--muted-foreground);">Gan. proyectada</span>
                         <strong class="tabular-nums" style="color:${f.projectedProfit >= 0 ? "var(--success)" : "var(--error)"};">${fmtMoney(f.projectedProfit, { showPlus: true })}</strong>
+                      </div>
+                    ` : ""}
+                    ${instSum.pendingPay.length ? `
+                      <div style="display:flex; justify-content:space-between; padding-top:0.25rem; border-top:1px dashed var(--border); color:var(--error);">
+                        <span>Cuotas a pagar (${instSum.pendingPay.length})</span>
+                        <strong class="tabular-nums">${fmtMoney(instSum.pendingPaySum)}</strong>
+                      </div>
+                    ` : ""}
+                    ${instSum.pendingCollect.length ? `
+                      <div style="display:flex; justify-content:space-between; padding-top:0.25rem; border-top:1px dashed var(--border); color:var(--success);">
+                        <span>Cuotas a cobrar (${instSum.pendingCollect.length})</span>
+                        <strong class="tabular-nums">${fmtMoney(instSum.pendingCollectSum)}</strong>
                       </div>
                     ` : ""}
                   </div>
@@ -2398,6 +2552,409 @@
     }
 
     // =========================================================================
+    // VIEW: CUOTAS (COMPRAS Y VENTAS EN CUOTAS)
+    // =========================================================================
+    function renderCuotas() {
+      const el = document.getElementById("view-cuotas");
+      const today = todayISO();
+      const all = state.installments || [];
+      const pending = all.filter((i) => i.status === "pendiente");
+      const pendCobrar = pending.filter((i) => i.direction === "cobrar");
+      const pendPagar = pending.filter((i) => i.direction === "pagar");
+      const overdue = pending.filter((i) => (i.dueDate || "") < today);
+      const totalCobrar = round2(pendCobrar.reduce((s, i) => s + (Number(i.amount) || 0), 0));
+      const totalPagar = round2(pendPagar.reduce((s, i) => s + (Number(i.amount) || 0), 0));
+
+      const filter = ui.cuotasFilter || "pendientes";
+      const q = (ui.cuotasSearch || "").trim().toLowerCase();
+
+      const filtered = all.filter((i) => {
+        if (filter === "pendientes" && i.status !== "pendiente") return false;
+        if (filter === "cobrar" && !(i.status === "pendiente" && i.direction === "cobrar")) return false;
+        if (filter === "pagar" && !(i.status === "pendiente" && i.direction === "pagar")) return false;
+        if (filter === "vencidas" && !(i.status === "pendiente" && (i.dueDate || "") < today)) return false;
+        if (filter === "cumplidas" && i.status === "pendiente") return false;
+        if (q) {
+          const v = getVehicleById(i.vehicleId);
+          const hay = [v ? vehicleTitle(v) : "", v?.plate || "", v?.buyerName || "", v?.sellerName || "", i.notes || ""].join(" ").toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const dueStatusBadge = (i) => {
+        if (i.status !== "pendiente") {
+          return `<span class="badge ${i.direction === "cobrar" ? "badge-disponible" : "badge-vendido"}">${i.direction === "cobrar" ? "Cobrada" : "Pagada"}</span>`;
+        }
+        if ((i.dueDate || "") < today) return `<span class="badge badge-egreso">Vencida</span>`;
+        if (i.dueDate === today) return `<span class="badge" style="background:color-mix(in srgb, var(--warning) 18%, transparent); color:var(--warning); border-color:color-mix(in srgb, var(--warning) 35%, transparent);">Vence hoy</span>`;
+        return `<span class="badge badge-vendido">Pendiente</span>`;
+      };
+
+      el.innerHTML = `
+        <div style="display:flex; flex-direction:column; gap:1rem;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.75rem;">
+            <div>
+              <h2 style="margin:0; font-size:1.1rem; font-weight:800;">Cuotas por Cobrar y Pagar</h2>
+              <p style="margin:0.15rem 0 0; font-size:0.78rem; color:var(--muted-foreground);">Seguimiento de entregas parciales y planes de cuotas en compras y ventas.</p>
+            </div>
+            <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+              ${state.needsInstallmentsMigration ? `<button type="button" class="btn btn-primary btn-sm" id="cuotas-sql-btn">Actualizar base (Cuotas)</button>` : ""}
+              <button type="button" class="btn btn-primary btn-sm" id="cuotas-add-btn">+ Agregar Cuota</button>
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="surface-card" style="padding:1rem;">
+              <div style="font-size:0.75rem; color:var(--muted-foreground); font-weight:600;">Total a Cobrar (Ventas)</div>
+              <div class="tabular-nums" style="margin-top:0.4rem; font-size:1.45rem; font-weight:800; color:var(--success);">${fmtMoney(totalCobrar)}</div>
+              <div style="margin-top:0.35rem; font-size:0.74rem; color:var(--muted-foreground);">${pendCobrar.length} cuota(s) pendiente(s)</div>
+            </div>
+            <div class="surface-card" style="padding:1rem;">
+              <div style="font-size:0.75rem; color:var(--muted-foreground); font-weight:600;">Total a Pagar (Compras)</div>
+              <div class="tabular-nums" style="margin-top:0.4rem; font-size:1.45rem; font-weight:800; color:var(--error);">${fmtMoney(totalPagar)}</div>
+              <div style="margin-top:0.35rem; font-size:0.74rem; color:var(--muted-foreground);">${pendPagar.length} cuota(s) pendiente(s)</div>
+            </div>
+            <div class="surface-card" style="padding:1rem;">
+              <div style="font-size:0.75rem; color:var(--muted-foreground); font-weight:600;">Cuotas Vencidas</div>
+              <div class="tabular-nums" style="margin-top:0.4rem; font-size:1.45rem; font-weight:800; color:${overdue.length ? "var(--error)" : "var(--foreground)"};">${overdue.length}</div>
+              <div style="margin-top:0.35rem; font-size:0.74rem; color:var(--muted-foreground);">${overdue.length ? fmtMoney(overdue.reduce((s, i) => s + (Number(i.amount) || 0), 0)) : "Todo al día"}</div>
+            </div>
+          </div>
+
+          <div class="surface-card" style="padding:0.85rem; display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center; justify-content:space-between;">
+            <div style="display:flex; flex-wrap:wrap; gap:0.35rem;">
+              ${[
+                ["pendientes", `Pendientes (${pending.length})`],
+                ["cobrar", `A cobrar (${pendCobrar.length})`],
+                ["pagar", `A pagar (${pendPagar.length})`],
+                ["vencidas", `Vencidas (${overdue.length})`],
+                ["cumplidas", `Pagadas / Cobradas (${all.length - pending.length})`]
+              ].map(([k, lbl]) => `
+                <button type="button" data-cuotas-filter="${k}" class="btn btn-sm ${filter === k ? "btn-primary" : "btn-secondary"}">${lbl}</button>
+              `).join("")}
+            </div>
+            <input type="search" id="cuotas-search" class="input-base" style="max-width:240px; font-size:0.8rem;" placeholder="Buscar vehículo, patente..." value="${esc(ui.cuotasSearch || "")}" />
+          </div>
+
+          <div class="surface-card table-wrap">
+            ${filtered.length === 0 ? `
+              <div style="padding:2.5rem 1rem; text-align:center; font-size:0.84rem; color:var(--muted-foreground);">
+                ${all.length === 0
+                  ? "Todavía no hay cuotas registradas. Cuando compres o vendas un vehículo con saldo en cuotas, aparecerán acá."
+                  : "No hay cuotas que coincidan con este filtro."}
+              </div>
+            ` : `
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tipo</th>
+                    <th>Vehículo</th>
+                    <th>Cuota</th>
+                    <th>Vencimiento</th>
+                    <th>Estado</th>
+                    <th>Notas / Caja</th>
+                    <th style="text-align:right;">Monto</th>
+                    <th style="text-align:right;">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered.map((i) => {
+                    const v = getVehicleById(i.vehicleId);
+                    const isCobrar = i.direction === "cobrar";
+                    const bx = i.boxId ? getBoxById(i.boxId) : null;
+                    const isPending = i.status === "pendiente";
+                    return `
+                      <tr>
+                        <td style="white-space:nowrap;">
+                          <span class="badge ${isCobrar ? "badge-ingreso" : "badge-egreso"}">${isCobrar ? "↓ A cobrar" : "↑ A pagar"}</span>
+                        </td>
+                        <td>
+                          ${v ? `
+                            <button type="button" data-open-vehicle="${esc(v.id)}" style="background:none; border:none; padding:0; text-align:left; cursor:pointer; color:var(--primary); font-weight:700; font-size:0.82rem;">
+                              ${esc(vehicleTitle(v))}
+                            </button>
+                            <div style="font-size:0.72rem; color:var(--muted-foreground);">
+                              ${esc(v.plate || "S/P")} ${isCobrar && v.buyerName ? `· ${esc(v.buyerName)}` : (!isCobrar && v.sellerName ? `· ${esc(v.sellerName)}` : "")}
+                            </div>
+                          ` : `<span style="color:var(--muted-foreground);">Vehículo eliminado</span>`}
+                        </td>
+                        <td class="tabular-nums" style="white-space:nowrap; font-weight:700;">${i.installmentNumber}/${i.totalInstallments}</td>
+                        <td class="tabular-nums" style="white-space:nowrap;">${fmtDate(i.dueDate)}</td>
+                        <td style="white-space:nowrap;">${dueStatusBadge(i)}</td>
+                        <td style="font-size:0.75rem; color:var(--muted-foreground); max-width:210px;">
+                          ${!isPending && bx ? `<div style="color:var(--foreground); font-weight:600;">${esc(bx.name)} · ${fmtDate(i.paidDate)}</div>` : ""}
+                          ${i.notes ? `<div class="truncate">${esc(i.notes)}</div>` : (!isPending ? "" : "—")}
+                        </td>
+                        <td class="tabular-nums" style="text-align:right; font-weight:800; white-space:nowrap; color:${isCobrar ? "var(--success)" : "var(--error)"};">
+                          ${fmtMoney(isPending ? i.amount : (i.paidAmount || i.amount))}
+                        </td>
+                        <td style="text-align:right; white-space:nowrap;">
+                          <div style="display:inline-flex; gap:0.35rem; align-items:center;">
+                            ${isPending ? `<button type="button" class="btn btn-sm ${isCobrar ? "btn-success" : "btn-primary"}" data-settle-inst="${esc(i.id)}">${isCobrar ? "Cobrar" : "Pagar"}</button>` : ""}
+                            <button type="button" class="btn btn-ghost btn-sm" data-del-inst="${esc(i.id)}" style="color:var(--error); padding:0.25rem 0.45rem;" title="Eliminar cuota">🗑</button>
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            `}
+          </div>
+        </div>
+      `;
+
+      el.querySelector("#cuotas-sql-btn")?.addEventListener("click", () => openCuotasSqlModal());
+      el.querySelector("#cuotas-add-btn")?.addEventListener("click", () => openAddInstallmentModal());
+      el.querySelectorAll("[data-cuotas-filter]").forEach((b) => b.onclick = () => { ui.cuotasFilter = b.dataset.cuotasFilter; renderCuotas(); });
+      el.querySelector("#cuotas-search")?.addEventListener("input", (e) => {
+        ui.cuotasSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderCuotas();
+        const nxt = document.getElementById("cuotas-search");
+        if (nxt) { nxt.focus(); try { nxt.setSelectionRange(pos, pos); } catch (_) {} }
+      });
+      el.querySelectorAll("[data-open-vehicle]").forEach((b) => b.onclick = () => openVehicleDetail(b.dataset.openVehicle));
+      el.querySelectorAll("[data-settle-inst]").forEach((b) => b.onclick = () => openSettleInstallmentModal(b.dataset.settleInst));
+      el.querySelectorAll("[data-del-inst]").forEach((b) => b.onclick = () => confirmDeleteInstallment(b.dataset.delInst));
+    }
+
+    function openSettleInstallmentModal(instId, reopenVehicleId = null) {
+      const inst = (state.installments || []).find((i) => i.id === instId);
+      if (!inst || inst.status !== "pendiente") return;
+      const v = getVehicleById(inst.vehicleId);
+      const isCobrar = inst.direction === "cobrar";
+      const title = isCobrar ? `Cobrar cuota ${inst.installmentNumber}/${inst.totalInstallments}` : `Pagar cuota ${inst.installmentNumber}/${inst.totalInstallments}`;
+
+      openModal(`
+        <div class="modal-header">
+          <div>
+            <h2 style="margin:0; font-size:1rem; font-weight:700;">${title}</h2>
+            <p style="margin:0.15rem 0 0; font-size:0.75rem; color:var(--muted-foreground);">${v ? esc(vehicleTitle(v)) : "Vehículo"} · Vence ${fmtDate(inst.dueDate)}</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal>✕</button>
+        </div>
+        <form id="inst-settle-form" class="modal-body" style="display:flex; flex-direction:column; gap:0.8rem;">
+          <div class="grid-2">
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Fecha de ${isCobrar ? "cobro" : "pago"} *</label>
+              <input name="date" type="date" required class="input-base" value="${todayISO()}" />
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Monto ($) *</label>
+              <input name="amount" type="number" step="0.01" min="0.01" required class="input-base tabular-nums" style="font-weight:800;" value="${esc(inst.amount)}" />
+            </div>
+          </div>
+          <div>
+            <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">${isCobrar ? "¿A qué caja entra el dinero?" : "¿De qué caja sale el dinero?"} *</label>
+            <select name="boxId" required class="input-base">
+              ${state.boxes.map((b) => `<option value="${esc(b.id)}">${esc(b.name)} (Saldo: ${fmtMoney(getBoxStats(b.id).balance)})</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Descripción en Caja (opcional)</label>
+            <input name="description" class="input-base" placeholder="${isCobrar ? "Cobro" : "Pago"} cuota ${inst.installmentNumber}/${inst.totalInstallments}" />
+          </div>
+          <div id="inst-s-err" class="hidden" style="padding:0.6rem; border-radius:0.5rem; font-size:0.78rem; font-weight:600; background:color-mix(in srgb, var(--error) 14%, transparent); color:var(--error);"></div>
+        </form>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+          <button type="submit" form="inst-settle-form" id="inst-s-btn" class="btn ${isCobrar ? "btn-success" : "btn-primary"}">✓ Confirmar ${isCobrar ? "Cobro" : "Pago"}</button>
+        </div>
+      `, "modal-md", (el) => {
+        el.querySelectorAll("[data-close-modal]").forEach((b) => b.onclick = () => closeModal());
+        el.querySelector("#inst-settle-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const errEl = el.querySelector("#inst-s-err");
+          const btn = el.querySelector("#inst-s-btn");
+          errEl.classList.add("hidden");
+          btn.disabled = true;
+          try {
+            await apiRequest("POST", `/api/installments/${encodeURIComponent(inst.id)}/settle`, {
+              date: String(fd.get("date") || todayISO()),
+              amount: round2(parseFloat(fd.get("amount")) || 0),
+              boxId: String(fd.get("boxId") || ""),
+              description: String(fd.get("description") || "").trim()
+            });
+            closeModal();
+            toast(isCobrar ? "Cobro de cuota registrado en caja" : "Pago de cuota registrado en caja");
+            if (reopenVehicleId) openVehicleDetail(reopenVehicleId);
+          } catch (err) {
+            errEl.textContent = err.message;
+            errEl.classList.remove("hidden");
+            btn.disabled = false;
+          }
+        };
+      });
+    }
+
+    function openAddInstallmentModal(presetVehicleId = null, presetDirection = null) {
+      const vehicles = state.vehicles || [];
+      if (!vehicles.length) {
+        toast("Primero cargá un vehículo para asociar cuotas.", "warning");
+        return;
+      }
+      const defVeh = presetVehicleId ? getVehicleById(presetVehicleId) : vehicles[0];
+      const defDir = presetDirection || (defVeh?.status === "vendido" ? "cobrar" : "pagar");
+
+      openModal(`
+        <div class="modal-header">
+          <div>
+            <h2 style="margin:0; font-size:1rem; font-weight:700;">Agregar Plan o Cuota</h2>
+            <p style="margin:0.15rem 0 0; font-size:0.75rem; color:var(--muted-foreground);">Podés sumar una o varias cuotas pendientes para cualquier vehículo.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal>✕</button>
+        </div>
+        <form id="inst-add-form" class="modal-body" style="display:flex; flex-direction:column; gap:0.8rem;">
+          <div class="grid-2">
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Vehículo *</label>
+              <select name="vehicleId" class="input-base">
+                ${vehicles.map((v) => `<option value="${esc(v.id)}" ${v.id === defVeh?.id ? "selected" : ""}>${esc(vehicleTitle(v))} (${esc(v.plate || "S/P")})</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Tipo *</label>
+              <select name="direction" class="input-base">
+                <option value="cobrar" ${defDir === "cobrar" ? "selected" : ""}>A cobrar (venta en cuotas)</option>
+                <option value="pagar" ${defDir === "pagar" ? "selected" : ""}>A pagar (compra en cuotas)</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Cantidad de cuotas *</label>
+              <input name="count" type="number" min="1" max="120" required class="input-base tabular-nums" value="3" />
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Frecuencia *</label>
+              <select name="frequency" class="input-base">
+                <option value="mensual">Mensual</option>
+                <option value="quincenal">Quincenal</option>
+                <option value="semanal">Semanal</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">1er vencimiento *</label>
+              <input name="firstDueDate" type="date" required class="input-base" value="${addMonthsISO(todayISO(), 1)}" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Valor de cada cuota ($) *</label>
+              <input name="amountPerInstallment" type="number" step="0.01" min="0.01" required class="input-base tabular-nums" style="font-weight:700;" placeholder="Ej: 500000" />
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Notas / Referencia</label>
+              <input name="notes" class="input-base" placeholder="Ej: Pagarés / Financiamiento..." />
+            </div>
+          </div>
+          <div id="inst-add-err" class="hidden" style="padding:0.6rem; border-radius:0.5rem; font-size:0.78rem; font-weight:600; background:color-mix(in srgb, var(--error) 14%, transparent); color:var(--error);"></div>
+        </form>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+          <button type="submit" form="inst-add-form" id="inst-add-btn" class="btn btn-primary">Guardar Cuotas</button>
+        </div>
+      `, "modal-md", (el) => {
+        el.querySelectorAll("[data-close-modal]").forEach((b) => b.onclick = () => closeModal());
+        el.querySelector("#inst-add-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const errEl = el.querySelector("#inst-add-err");
+          const btn = el.querySelector("#inst-add-btn");
+          errEl.classList.add("hidden");
+          btn.disabled = true;
+          const vehicleId = String(fd.get("vehicleId"));
+          try {
+            await apiRequest("POST", "/api/installments", {
+              vehicleId,
+              direction: String(fd.get("direction")),
+              notes: String(fd.get("notes") || "").trim(),
+              plan: {
+                count: parseInt(fd.get("count"), 10) || 1,
+                frequency: String(fd.get("frequency") || "mensual"),
+                firstDueDate: String(fd.get("firstDueDate") || addMonthsISO(todayISO(), 1)),
+                amountPerInstallment: round2(parseFloat(fd.get("amountPerInstallment")) || 0)
+              }
+            });
+            closeModal();
+            toast("Cuotas agregadas correctamente");
+            if (presetVehicleId) openVehicleDetail(vehicleId);
+          } catch (err) {
+            errEl.textContent = err.message;
+            errEl.classList.remove("hidden");
+            btn.disabled = false;
+          }
+        };
+      });
+    }
+
+    function confirmDeleteInstallment(instId, reopenVehicleId = null) {
+      const inst = (state.installments || []).find((i) => i.id === instId);
+      if (!inst) return;
+      const isSettled = inst.status !== "pendiente";
+      confirmDialog({
+        title: "Eliminar cuota",
+        message: isSettled
+          ? `¿Eliminar la cuota <strong>${inst.installmentNumber}/${inst.totalInstallments}</strong>? También se eliminará su movimiento en Caja para mantener el saldo real.`
+          : `¿Eliminar la cuota pendiente <strong>${inst.installmentNumber}/${inst.totalInstallments}</strong> (${fmtMoney(inst.amount)})?`,
+        confirmText: "Sí, eliminar",
+        danger: true,
+        onConfirm: async () => {
+          try {
+            await apiRequest("DELETE", `/api/installments/${encodeURIComponent(instId)}`, {});
+            toast("Cuota eliminada", "info");
+            if (reopenVehicleId) openVehicleDetail(reopenVehicleId);
+          } catch (err) { toast(err.message, "error"); }
+        }
+      });
+    }
+
+    function openCuotasSqlModal() {
+      const sql = window.AutoCajaSupabase?.INSTALLMENTS_MIGRATION_SQL || "";
+      openModal(`
+        <div class="modal-header">
+          <div>
+            <h2 style="margin:0; font-size:1rem; font-weight:700;">Actualizar Supabase para Cuotas</h2>
+            <p style="margin:0.15rem 0 0; font-size:0.75rem; color:var(--muted-foreground);">Solo se hace una vez. Tus datos actuales no se borran.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal>✕</button>
+        </div>
+        <div class="modal-body" style="display:flex; flex-direction:column; gap:0.75rem; font-size:0.82rem;">
+          <ol style="margin:0; padding-left:1.2rem; display:flex; flex-direction:column; gap:0.35rem;">
+            <li>Tocá <strong>Copiar código SQL</strong>.</li>
+            <li>Entrá en <strong>Supabase → SQL Editor → New query</strong>.</li>
+            <li>Pegá el código, tocá <strong>Run</strong> y volvé a AutoCaja.</li>
+          </ol>
+          <textarea id="cuotas-sql-text" readonly rows="9" class="input-base" style="font-family:monospace; font-size:0.72rem;">${esc(sql)}</textarea>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button type="button" id="cuotas-sql-copy" class="btn btn-primary btn-sm">Copiar código SQL</button>
+            <button type="button" id="cuotas-sql-recheck" class="btn btn-success btn-sm">Ya lo ejecuté, verificar</button>
+          </div>
+        </div>
+      `, "modal-lg", (el) => {
+        el.querySelectorAll("[data-close-modal]").forEach((b) => b.onclick = () => closeModal());
+        el.querySelector("#cuotas-sql-copy").onclick = async () => {
+          try { await navigator.clipboard.writeText(sql); toast("SQL copiado al portapapeles"); }
+          catch (_) { el.querySelector("#cuotas-sql-text").select(); document.execCommand("copy"); toast("SQL copiado"); }
+        };
+        el.querySelector("#cuotas-sql-recheck").onclick = async () => {
+          try {
+            await fetchServerState();
+            if (!state.needsInstallmentsMigration) {
+              closeModal();
+              toast("¡Base actualizada! Cuotas listas para usar.");
+            } else {
+              toast("Todavía no aparece la tabla en Supabase. Verificá haber tocado Run.", "warning");
+            }
+          } catch (err) { toast(err.message, "error"); }
+        };
+      });
+    }
+
+    // =========================================================================
     // MODAL: VEHICLE CREATE / EDIT (CON FOTOS DE CÁMARA O GALERÍA)
     // =========================================================================
     function openVehicleModal(editId = null) {
@@ -2480,9 +3037,43 @@
               <div class="surface-subtle" style="padding:0.8rem; display:flex; flex-direction:column; gap:0.65rem;">
                 <label style="display:flex; align-items:center; gap:0.45rem; font-size:0.78rem; font-weight:600; cursor:pointer;">
                   <input type="checkbox" id="vf-register-cash" checked style="accent-color:var(--primary);" />
-                  Registrar pago de compra como egreso en Caja
+                  Registrar entrega / pago inicial en Caja
                 </label>
                 <div id="vf-split-container"></div>
+                <label style="display:flex; align-items:center; gap:0.45rem; font-size:0.78rem; font-weight:600; cursor:pointer; padding-top:0.35rem; border-top:1px dashed var(--border);">
+                  <input type="checkbox" id="vf-has-installments" style="accent-color:var(--primary);" />
+                  Pagar el saldo en cuotas (compra financiada)
+                </label>
+                <div id="vf-inst-fields" class="hidden" style="display:flex; flex-direction:column; gap:0.55rem; padding-top:0.25rem;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.76rem; padding:0.4rem 0.6rem; border-radius:0.45rem; background:color-mix(in srgb, var(--primary) 10%, var(--card));">
+                    <span>Saldo restante a financiar:</span>
+                    <strong id="vf-inst-financed" class="tabular-nums" style="color:var(--primary);">$ 0</strong>
+                  </div>
+                  <div class="grid-4">
+                    <div>
+                      <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">Cuotas</label>
+                      <input type="number" id="vf-inst-count" min="1" max="120" value="3" class="input-base tabular-nums" style="font-size:0.8rem;" />
+                    </div>
+                    <div>
+                      <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">Frecuencia</label>
+                      <select id="vf-inst-freq" class="input-base" style="font-size:0.8rem;">
+                        <option value="mensual">Mensual</option>
+                        <option value="quincenal">Quincenal</option>
+                        <option value="semanal">Semanal</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">1er vencimiento</label>
+                      <input type="date" id="vf-inst-date" value="${addMonthsISO(todayISO(), 1)}" class="input-base" style="font-size:0.8rem;" />
+                    </div>
+                    <div>
+                      <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">Valor c/cuota ($)</label>
+                      <input type="number" step="0.01" min="0" id="vf-inst-amt" class="input-base tabular-nums" style="font-size:0.8rem; font-weight:700;" />
+                    </div>
+                  </div>
+                  <input type="text" id="vf-inst-notes" class="input-base" style="font-size:0.78rem;" placeholder="Notas de cuotas (ej: A quién se le paga / pagarés)..." />
+                  <div id="vf-inst-preview" style="font-size:0.73rem; color:var(--muted-foreground);"></div>
+                </div>
               </div>
             ` : ""}
 
@@ -2549,10 +3140,67 @@
         let splitCtrl = null;
         const regCheck = el.querySelector("#vf-register-cash");
         const splitBox = el.querySelector("#vf-split-container");
+        const instCheck = el.querySelector("#vf-has-installments");
+        const instFields = el.querySelector("#vf-inst-fields");
+        const instCount = el.querySelector("#vf-inst-count");
+        const instFreq = el.querySelector("#vf-inst-freq");
+        const instDate = el.querySelector("#vf-inst-date");
+        const instAmt = el.querySelector("#vf-inst-amt");
+        const instNotes = el.querySelector("#vf-inst-notes");
+        const instFinancedEl = el.querySelector("#vf-inst-financed");
+        const instPreviewEl = el.querySelector("#vf-inst-preview");
+        let instAmtCustom = false;
+
+        const updateInstPreview = () => {
+          if (!instCheck || !instCheck.checked) return;
+          const total = round2(parseFloat(purchInput.value) || 0);
+          const upfront = (regCheck && regCheck.checked && splitCtrl) ? splitCtrl.getSum() : 0;
+          const financed = Math.max(0, round2(total - upfront));
+          instFinancedEl.textContent = fmtMoney(financed);
+          const cnt = Math.max(1, parseInt(instCount.value, 10) || 1);
+          if (!instAmtCustom) {
+            instAmt.value = financed > 0 ? String(round2(financed / cnt)) : "";
+          }
+          const rows = buildSchedulePreviewRows({
+            count: cnt,
+            firstDueDate: instDate.value,
+            frequency: instFreq.value,
+            amountPerInstallment: parseFloat(instAmt.value) || 0
+          });
+          if (rows.length) {
+            const totCuotas = round2(rows.reduce((s, r) => s + r.amount, 0));
+            instPreviewEl.textContent = `${rows.length} cuota(s) de ${fmtMoney(rows[0].amount)} · Total cuotas: ${fmtMoney(totCuotas)} · 1ª: ${fmtDate(rows[0].dueDate)} · Última: ${fmtDate(rows[rows.length - 1].dueDate)}`;
+          } else {
+            instPreviewEl.textContent = "Ingresá el saldo o el monto de cada cuota.";
+          }
+        };
+
         if (!isEdit && splitBox) {
-          splitCtrl = createSplitEditor({ container: splitBox, getTargetTotal: () => parseFloat(purchInput.value) || 0 });
-          purchInput.addEventListener("input", () => splitCtrl.setSingleAmountIfOnlyOne(parseFloat(purchInput.value) || 0));
-          regCheck.addEventListener("change", () => splitBox.classList.toggle("hidden", !regCheck.checked));
+          splitCtrl = createSplitEditor({
+            container: splitBox,
+            getTargetTotal: () => parseFloat(purchInput.value) || 0,
+            onChange: () => updateInstPreview()
+          });
+          purchInput.addEventListener("input", () => {
+            if (!(instCheck && instCheck.checked)) {
+              splitCtrl.setSingleAmountIfOnlyOne(parseFloat(purchInput.value) || 0);
+            }
+            updateInstPreview();
+          });
+          regCheck.addEventListener("change", () => {
+            splitBox.classList.toggle("hidden", !regCheck.checked);
+            updateInstPreview();
+          });
+          instCheck.addEventListener("change", () => {
+            instAmtCustom = false;
+            instFields.classList.toggle("hidden", !instCheck.checked);
+            splitCtrl.setPartialMode(instCheck.checked);
+            updateInstPreview();
+          });
+          instCount.addEventListener("input", () => { instAmtCustom = false; updateInstPreview(); });
+          instFreq.addEventListener("change", updateInstPreview);
+          instDate.addEventListener("change", updateInstPreview);
+          instAmt.addEventListener("input", () => { instAmtCustom = true; updateInstPreview(); });
         }
 
         el.querySelector("#veh-form").onsubmit = async (e) => {
@@ -2592,6 +3240,13 @@
           if (!isEdit) {
             payload.registerCash = !!(regCheck && regCheck.checked && payload.purchasePrice > 0);
             payload.splitRows = payload.registerCash && splitCtrl ? splitCtrl.getRows() : [];
+            payload.installmentsPlan = (instCheck && instCheck.checked) ? {
+              count: parseInt(instCount.value, 10) || 1,
+              frequency: instFreq.value || "mensual",
+              firstDueDate: instDate.value || addMonthsISO(todayISO(), 1),
+              amountPerInstallment: round2(parseFloat(instAmt.value) || 0),
+              notes: String(instNotes.value || "").trim()
+            } : null;
             payload.photos = pendingPhotos;
           }
 
@@ -2627,6 +3282,7 @@
       const photos = v.photos || [];
       const purchaseMovs = state.movements.filter((m) => m.vehicleId === v.id && m.category === "compra_vehiculo");
       const saleMovs = state.movements.filter((m) => m.vehicleId === v.id && m.category === "venta_vehiculo");
+      const instSum = getVehicleInstallmentsSummary(v.id);
 
       openModal(`
         <div class="modal-header">
@@ -2728,10 +3384,55 @@
                 <div><span style="color:var(--muted-foreground);">Comprador:</span> <strong>${esc(v.buyerName || "—")}</strong></div>
                 <div><span style="color:var(--muted-foreground);">DNI / Tel:</span> <strong>${esc([v.buyerDni, v.buyerPhone].filter(Boolean).join(" · ") || "—")}</strong></div>
               </div>
-              ${saleMovs.length ? `<div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;"><span style="color:var(--muted-foreground);">Cobrado en:</span>${saleMovs.map((sm) => `<span class="badge badge-ingreso">${esc(getBoxById(sm.boxId)?.name || "Caja")}: ${fmtMoney(sm.amount)}</span>`).join("")}</div>` : ""}
+              ${saleMovs.length ? `<div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;"><span style="color:var(--muted-foreground);">Cobrado en entrega:</span>${saleMovs.map((sm) => `<span class="badge badge-ingreso">${esc(getBoxById(sm.boxId)?.name || "Caja")}: ${fmtMoney(sm.amount)}</span>`).join("")}</div>` : ""}
+              ${instSum.toCollect.length ? `<div style="color:var(--muted-foreground);">Cuotas de venta: <strong style="color:var(--success);">Cobrado ${fmtMoney(instSum.collectedSum)}</strong> · <strong style="color:var(--foreground);">Pendiente ${fmtMoney(instSum.pendingCollectSum)}</strong></div>` : ""}
               ${v.saleNotes ? `<div style="color:var(--muted-foreground);">Notas: ${esc(v.saleNotes)}</div>` : ""}
             </div>
           ` : ""}
+
+          <!-- Plan de Cuotas -->
+          <div style="display:flex; flex-direction:column; gap:0.5rem;">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.5rem;">
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.65rem;">
+                <span style="font-size:0.72rem; font-weight:800; text-transform:uppercase; color:var(--muted-foreground);">Plan de Cuotas (${instSum.all.length})</span>
+                ${instSum.pendingPay.length ? `<span class="badge badge-egreso">A pagar: ${fmtMoney(instSum.pendingPaySum)}</span>` : ""}
+                ${instSum.pendingCollect.length ? `<span class="badge badge-ingreso">A cobrar: ${fmtMoney(instSum.pendingCollectSum)}</span>` : ""}
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm no-print" id="vd-add-inst">+ Agregar Cuota</button>
+            </div>
+            ${instSum.all.length === 0 ? `
+              <div class="surface-subtle" style="padding:0.75rem; font-size:0.76rem; color:var(--muted-foreground);">Operación sin cuotas pendientes. Podés agregar cuotas si se financia una entrega o saldo.</div>
+            ` : `
+              <div class="surface-card table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Tipo</th><th>Cuota</th><th>Vence</th><th>Estado</th><th>Caja</th><th style="text-align:right;">Monto</th><th class="no-print" style="text-align:right;">Acc.</th></tr></thead>
+                  <tbody>
+                    ${instSum.all.map((ins) => {
+                      const isCob = ins.direction === "cobrar";
+                      const isPend = ins.status === "pendiente";
+                      const bx = ins.boxId ? getBoxById(ins.boxId) : null;
+                      return `
+                        <tr>
+                          <td><span class="badge ${isCob ? "badge-ingreso" : "badge-egreso"}">${isCob ? "Cobrar" : "Pagar"}</span></td>
+                          <td class="tabular-nums" style="font-weight:700;">${ins.installmentNumber}/${ins.totalInstallments}</td>
+                          <td class="tabular-nums" style="white-space:nowrap;">${fmtDate(ins.dueDate)}</td>
+                          <td>${isPend ? ((ins.dueDate || "") < todayISO() ? `<span class="badge badge-egreso">Vencida</span>` : `<span class="badge badge-vendido">Pendiente</span>`) : `<span class="badge badge-disponible">${isCob ? "Cobrada" : "Pagada"}</span>`}</td>
+                          <td style="font-size:0.74rem; color:var(--muted-foreground); white-space:nowrap;">${!isPend && bx ? `${esc(bx.name)} (${fmtDate(ins.paidDate)})` : "—"}</td>
+                          <td class="tabular-nums" style="text-align:right; font-weight:800; white-space:nowrap;">${fmtMoney(isPend ? ins.amount : (ins.paidAmount || ins.amount))}</td>
+                          <td class="no-print" style="text-align:right; white-space:nowrap;">
+                            <div style="display:inline-flex; gap:0.25rem; align-items:center;">
+                              ${isPend ? `<button type="button" class="btn btn-sm ${isCob ? "btn-success" : "btn-primary"}" data-vd-settle="${esc(ins.id)}">${isCob ? "Cobrar" : "Pagar"}</button>` : ""}
+                              <button type="button" class="btn btn-ghost btn-sm" data-vd-del-inst="${esc(ins.id)}" style="padding:0.2rem 0.4rem; color:var(--error);">🗑</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join("")}
+                  </tbody>
+                </table>
+              </div>
+            `}
+          </div>
 
           <!-- Tabla de Gastos -->
           <div style="display:flex; flex-direction:column; gap:0.5rem;">
@@ -2803,6 +3504,9 @@
         el.querySelector("#vd-add-expense").onclick = () => openExpenseModal(v.id, null, true);
         el.querySelector("#vd-sell")?.addEventListener("click", () => openSaleModal(v.id));
         el.querySelector("#vd-revert-sale")?.addEventListener("click", () => confirmRevertSale(v.id, true));
+        el.querySelector("#vd-add-inst")?.addEventListener("click", () => openAddInstallmentModal(v.id, isVend ? "cobrar" : "pagar"));
+        el.querySelectorAll("[data-vd-settle]").forEach((b) => b.onclick = () => openSettleInstallmentModal(b.dataset.vdSettle, v.id));
+        el.querySelectorAll("[data-vd-del-inst]").forEach((b) => b.onclick = () => confirmDeleteInstallment(b.dataset.vdDelInst, v.id));
 
         el.querySelectorAll("[data-toggle-doc]").forEach((b) => {
           b.onclick = async () => {
@@ -3035,8 +3739,42 @@
           </div>
 
           <div class="surface-subtle" style="padding:0.8rem; display:flex; flex-direction:column; gap:0.55rem;">
-            <div style="font-size:0.78rem; font-weight:700;">¿En qué caja(s) ingresa el dinero?</div>
+            <div style="font-size:0.78rem; font-weight:700;">¿En qué caja(s) ingresa el dinero (entrega inicial)?</div>
             <div id="sf-split-container"></div>
+            <label style="display:flex; align-items:center; gap:0.45rem; font-size:0.78rem; font-weight:600; cursor:pointer; padding-top:0.35rem; border-top:1px dashed var(--border);">
+              <input type="checkbox" id="sf-has-installments" style="accent-color:var(--primary);" />
+              Cobrar el saldo en cuotas (venta financiada)
+            </label>
+            <div id="sf-inst-fields" class="hidden" style="display:flex; flex-direction:column; gap:0.55rem; padding-top:0.25rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.76rem; padding:0.4rem 0.6rem; border-radius:0.45rem; background:color-mix(in srgb, var(--success) 12%, var(--card));">
+                <span>Saldo restante a cobrar en cuotas:</span>
+                <strong id="sf-inst-financed" class="tabular-nums" style="color:var(--success);">$ 0</strong>
+              </div>
+              <div class="grid-4">
+                <div>
+                  <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">Cuotas</label>
+                  <input type="number" id="sf-inst-count" min="1" max="120" value="3" class="input-base tabular-nums" style="font-size:0.8rem;" />
+                </div>
+                <div>
+                  <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">Frecuencia</label>
+                  <select id="sf-inst-freq" class="input-base" style="font-size:0.8rem;">
+                    <option value="mensual">Mensual</option>
+                    <option value="quincenal">Quincenal</option>
+                    <option value="semanal">Semanal</option>
+                  </select>
+                </div>
+                <div>
+                  <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">1er vencimiento</label>
+                  <input type="date" id="sf-inst-date" value="${addMonthsISO(todayISO(), 1)}" class="input-base" style="font-size:0.8rem;" />
+                </div>
+                <div>
+                  <label style="display:block; font-size:0.72rem; font-weight:600; margin-bottom:0.2rem;">Valor c/cuota ($)</label>
+                  <input type="number" step="0.01" min="0" id="sf-inst-amt" class="input-base tabular-nums" style="font-size:0.8rem; font-weight:700;" />
+                </div>
+              </div>
+              <input type="text" id="sf-inst-notes" class="input-base" style="font-size:0.78rem;" placeholder="Notas de cuotas (ej: Pagarés / prenda / financiación propia)..." />
+              <div id="sf-inst-preview" style="font-size:0.73rem; color:var(--muted-foreground);"></div>
+            </div>
           </div>
 
           <div class="surface-subtle" style="padding:0.8rem; display:flex; flex-direction:column; gap:0.55rem;">
@@ -3084,10 +3822,47 @@
         const extraChk = el.querySelector("#sf-has-extra");
         const extraFields = el.querySelector("#sf-extra-fields");
         const extraAmt = el.querySelector("#sf-extra-amt");
-        const splitCtrl = createSplitEditor({
+        const instCheck = el.querySelector("#sf-has-installments");
+        const instFields = el.querySelector("#sf-inst-fields");
+        const instCount = el.querySelector("#sf-inst-count");
+        const instFreq = el.querySelector("#sf-inst-freq");
+        const instDate = el.querySelector("#sf-inst-date");
+        const instAmt = el.querySelector("#sf-inst-amt");
+        const instNotes = el.querySelector("#sf-inst-notes");
+        const instFinancedEl = el.querySelector("#sf-inst-financed");
+        const instPreviewEl = el.querySelector("#sf-inst-preview");
+        let instAmtCustom = false;
+
+        let splitCtrl = null;
+        const updateSaleInstPreview = () => {
+          if (!instCheck || !instCheck.checked) return;
+          const total = round2(parseFloat(priceInp.value) || 0);
+          const upfront = splitCtrl ? splitCtrl.getSum() : 0;
+          const financed = Math.max(0, round2(total - upfront));
+          instFinancedEl.textContent = fmtMoney(financed);
+          const cnt = Math.max(1, parseInt(instCount.value, 10) || 1);
+          if (!instAmtCustom) {
+            instAmt.value = financed > 0 ? String(round2(financed / cnt)) : "";
+          }
+          const rows = buildSchedulePreviewRows({
+            count: cnt,
+            firstDueDate: instDate.value,
+            frequency: instFreq.value,
+            amountPerInstallment: parseFloat(instAmt.value) || 0
+          });
+          if (rows.length) {
+            const totCuotas = round2(rows.reduce((s, r) => s + r.amount, 0));
+            instPreviewEl.textContent = `${rows.length} cuota(s) de ${fmtMoney(rows[0].amount)} · Total cuotas: ${fmtMoney(totCuotas)} · 1ª: ${fmtDate(rows[0].dueDate)} · Última: ${fmtDate(rows[rows.length - 1].dueDate)}`;
+          } else {
+            instPreviewEl.textContent = "Ingresá el saldo o el monto de cada cuota.";
+          }
+        };
+
+        splitCtrl = createSplitEditor({
           container: el.querySelector("#sf-split-container"),
           getTargetTotal: () => parseFloat(priceInp.value) || 0,
-          initialRows: defPrice ? [{ boxId: state.boxes[0]?.id || "", amount: String(defPrice) }] : null
+          initialRows: defPrice ? [{ boxId: state.boxes[0]?.id || "", amount: String(defPrice) }] : null,
+          onChange: () => updateSaleInstPreview()
         });
 
         const upd = () => {
@@ -3102,10 +3877,24 @@
           el.querySelector("#sf-profit-roi").textContent = sale > 0 ? `ROI ${roi.toFixed(1)}%` : "";
           el.querySelector("#sf-profit-roi").style.color = col;
           el.querySelector("#sf-profit-formula").textContent = `Costo total: ${fmtMoney(totalCost)}`;
+          updateSaleInstPreview();
         };
-        priceInp.oninput = () => { splitCtrl.setSingleAmountIfOnlyOne(parseFloat(priceInp.value) || 0); upd(); };
+        priceInp.oninput = () => {
+          if (!instCheck.checked) splitCtrl.setSingleAmountIfOnlyOne(parseFloat(priceInp.value) || 0);
+          upd();
+        };
         extraChk.onchange = () => { extraFields.classList.toggle("hidden", !extraChk.checked); upd(); };
         extraAmt.oninput = upd;
+        instCheck.onchange = () => {
+          instAmtCustom = false;
+          instFields.classList.toggle("hidden", !instCheck.checked);
+          splitCtrl.setPartialMode(instCheck.checked);
+          updateSaleInstPreview();
+        };
+        instCount.oninput = () => { instAmtCustom = false; updateSaleInstPreview(); };
+        instFreq.onchange = updateSaleInstPreview;
+        instDate.onchange = updateSaleInstPreview;
+        instAmt.oninput = () => { instAmtCustom = true; updateSaleInstPreview(); };
         upd();
 
         el.querySelector("#sale-form").onsubmit = async (e) => {
@@ -3121,6 +3910,13 @@
               saleDate: String(fd.get("saleDate") || todayISO()),
               salePrice: round2(parseFloat(fd.get("salePrice")) || 0),
               splitRows: splitCtrl.getRows(),
+              installmentsPlan: instCheck.checked ? {
+                count: parseInt(instCount.value, 10) || 1,
+                frequency: instFreq.value || "mensual",
+                firstDueDate: instDate.value || addMonthsISO(todayISO(), 1),
+                amountPerInstallment: round2(parseFloat(instAmt.value) || 0),
+                notes: String(instNotes.value || "").trim()
+              } : null,
               extraExpense: extraChk.checked ? {
                 description: el.querySelector("#sf-extra-desc").value,
                 amount: round2(parseFloat(extraAmt.value) || 0),
@@ -3692,6 +4488,7 @@
       document.getElementById("btn-global-movement").onclick = () => openMovementModal({ mode: "egreso" });
       document.getElementById("btn-global-backup").onclick = () => openSettingsModal();
       document.getElementById("btn-demo-reset-empty").onclick = resetToEmptyConfirm;
+      document.getElementById("btn-open-cuotas-sql")?.addEventListener("click", () => openCuotasSqlModal());
       document.getElementById("btn-demo-dismiss").onclick = () => {
         localStorage.setItem(BANNER_DISMISSED_KEY, "1");
         updateHeaderChrome();

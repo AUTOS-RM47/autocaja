@@ -217,8 +217,28 @@ db.exec(`
     amount REAL NOT NULL,
     box_id TEXT NOT NULL,
     vehicle_id TEXT,
+    installment_id TEXT,
     transfer_pair_id TEXT,
     group_id TEXT,
+    created_by TEXT,
+    created_at TEXT,
+    updated_by TEXT,
+    updated_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS installments (
+    id TEXT PRIMARY KEY,
+    vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+    direction TEXT NOT NULL,
+    installment_number INTEGER NOT NULL DEFAULT 1,
+    total_installments INTEGER NOT NULL DEFAULT 1,
+    due_date TEXT NOT NULL,
+    amount REAL NOT NULL,
+    paid_amount REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    paid_date TEXT,
+    box_id TEXT,
+    notes TEXT DEFAULT '',
     created_by TEXT,
     created_at TEXT,
     updated_by TEXT,
@@ -240,8 +260,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_movements_vehicle ON movements(vehicle_id);
   CREATE INDEX IF NOT EXISTS idx_movements_date ON movements(date);
   CREATE INDEX IF NOT EXISTS idx_photos_vehicle ON vehicle_photos(vehicle_id);
+  CREATE INDEX IF NOT EXISTS idx_installments_veh ON installments(vehicle_id);
+  CREATE INDEX IF NOT EXISTS idx_installments_status ON installments(status, due_date);
   CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(id DESC);
 `);
+
+try { db.exec("ALTER TABLE movements ADD COLUMN installment_id TEXT"); } catch (_) {}
 
 function getMeta(key, fallback = null) {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
@@ -291,7 +315,7 @@ function seedDemoData() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
 
-  db.exec("DELETE FROM vehicle_photos; DELETE FROM movements; DELETE FROM vehicles; DELETE FROM boxes; DELETE FROM categories; DELETE FROM audit_log;");
+  db.exec("DELETE FROM installments; DELETE FROM vehicle_photos; DELETE FROM movements; DELETE FROM vehicles; DELETE FROM boxes; DELETE FROM categories; DELETE FROM audit_log;");
   seedDefaultBoxesAndCategories("alfredo");
 
   const insVeh = db.prepare(`
@@ -505,12 +529,32 @@ function buildFullState() {
     amount: Number(m.amount) || 0,
     boxId: m.box_id,
     vehicleId: m.vehicle_id || null,
+    installmentId: m.installment_id || null,
     transferPairId: m.transfer_pair_id || null,
     groupId: m.group_id || null,
     createdBy: m.created_by,
     createdAt: m.created_at,
     updatedBy: m.updated_by,
     updatedAt: m.updated_at
+  }));
+
+  const installments = db.prepare("SELECT * FROM installments ORDER BY due_date ASC, installment_number ASC, rowid ASC").all().map((i) => ({
+    id: i.id,
+    vehicleId: i.vehicle_id,
+    direction: i.direction,
+    installmentNumber: i.installment_number,
+    totalInstallments: i.total_installments,
+    dueDate: i.due_date,
+    amount: Number(i.amount) || 0,
+    paidAmount: Number(i.paid_amount) || 0,
+    status: i.status,
+    paidDate: i.paid_date || null,
+    boxId: i.box_id || null,
+    notes: i.notes || "",
+    createdBy: i.created_by,
+    createdAt: i.created_at,
+    updatedBy: i.updated_by,
+    updatedAt: i.updated_at
   }));
 
   const auditLog = db.prepare("SELECT * FROM audit_log ORDER BY id DESC LIMIT 60").all().map((a) => ({
@@ -532,9 +576,51 @@ function buildFullState() {
     categories,
     vehicles,
     movements,
+    installments,
     auditLog,
     onlineUsers: getOnlineUsersList()
   };
+}
+
+function addDaysToISO(iso, days) {
+  const [y, m, d] = String(iso || todayISO()).split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + days);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+function addMonthsToISO(iso, months) {
+  const [y, m, d] = String(iso || todayISO()).split("-").map(Number);
+  const target = new Date(y, (m || 1) - 1 + months, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  const day = Math.min(d || 1, lastDay);
+  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function buildInstallmentSchedule(plan) {
+  if (!plan) return [];
+  const count = Math.max(1, Math.min(120, parseInt(plan.count, 10) || 1));
+  const firstDueDate = String(plan.firstDueDate || addMonthsToISO(todayISO(), 1));
+  const frequency = String(plan.frequency || "mensual");
+  const totalFinanced = round2(plan.totalFinanced);
+  const perInstallment = round2(plan.amountPerInstallment) || (totalFinanced > 0 ? round2(totalFinanced / count) : 0);
+  if (perInstallment <= 0) return [];
+
+  const rows = [];
+  for (let i = 0; i < count; i++) {
+    let dueDate = firstDueDate;
+    if (i > 0) {
+      if (frequency === "semanal") dueDate = addDaysToISO(firstDueDate, i * 7);
+      else if (frequency === "quincenal") dueDate = addDaysToISO(firstDueDate, i * 15);
+      else dueDate = addMonthsToISO(firstDueDate, i);
+    }
+    rows.push({
+      installmentNumber: i + 1,
+      totalInstallments: count,
+      dueDate,
+      amount: perInstallment
+    });
+  }
+  return rows;
 }
 
 // =============================================================================
@@ -765,12 +851,23 @@ const server = http.createServer(async (req, res) => {
       const purchasePrice = round2(body.purchasePrice);
       const purchaseDate = String(body.purchaseDate || todayISO());
       const splitRows = Array.isArray(body.splitRows) ? body.splitRows.filter((r) => r.boxId && round2(r.amount) > 0) : [];
+      const paidUpfront = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
+      const instPlan = body.installmentsPlan && Number(body.installmentsPlan.count) > 0 ? body.installmentsPlan : null;
 
       if (body.registerCash && purchasePrice > 0) {
-        const sum = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
-        if (!splitRows.length || Math.abs(sum - purchasePrice) > 0.01) {
-          return sendJSON(res, 400, { error: "La suma asignada a cajas no coincide con el precio de compra." });
+        if (paidUpfront > purchasePrice + 0.01) {
+          return sendJSON(res, 400, { error: "El pago inicial en cajas no puede superar el precio de compra." });
         }
+        if (!instPlan && Math.abs(paidUpfront - purchasePrice) > 0.01) {
+          return sendJSON(res, 400, { error: "La suma asignada a cajas debe coincidir con el precio de compra o activar cuotas por el saldo." });
+        }
+      }
+
+      const schedule = instPlan
+        ? buildInstallmentSchedule({ ...instPlan, totalFinanced: Math.max(0, round2(purchasePrice - (body.registerCash ? paidUpfront : 0))) })
+        : [];
+      if (instPlan && schedule.length === 0) {
+        return sendJSON(res, 400, { error: "Verificá la cantidad y monto de las cuotas a pagar." });
       }
 
       const savedPhotos = [];
@@ -783,7 +880,7 @@ const server = http.createServer(async (req, res) => {
 
       const newId = uid("veh");
       const ts = nowISO();
-      const summary = `Ingresó ${brand} ${model}${plate ? ` (${plate})` : ""} a stock`;
+      const summary = `Ingresó ${brand} ${model}${plate ? ` (${plate})` : ""} a stock${schedule.length ? ` (${schedule.length} cuotas)` : ""}`;
 
       try {
         runTx(() => {
@@ -822,11 +919,18 @@ const server = http.createServer(async (req, res) => {
 
           if (body.registerCash && splitRows.length > 0) {
             const grp = splitRows.length > 1 ? uid("grp") : null;
-            const insMov = db.prepare("INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'egreso', 'compra_vehiculo', 'Compra', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)");
+            const insMov = db.prepare("INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'egreso', 'compra_vehiculo', 'Compra', ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)");
             for (const r of splitRows) {
               const bx = db.prepare("SELECT name FROM boxes WHERE id = ?").get(r.boxId);
-              const desc = `Compra ${brand} ${model}${plate ? ` (${plate})` : ""}${splitRows.length > 1 ? ` — ${bx?.name || ""}` : ""}`;
+              const desc = `Compra ${brand} ${model}${plate ? ` (${plate})` : ""}${schedule.length ? " (Entrega)" : ""}${splitRows.length > 1 ? ` — ${bx?.name || ""}` : ""}`;
               insMov.run(uid("mv"), purchaseDate, desc, round2(r.amount), r.boxId, newId, grp, user.id, ts, user.id, ts);
+            }
+          }
+
+          if (schedule.length > 0) {
+            const insInst = db.prepare("INSERT INTO installments (id, vehicle_id, direction, installment_number, total_installments, due_date, amount, paid_amount, status, paid_date, box_id, notes, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'pagar', ?, ?, ?, ?, 0, 'pendiente', NULL, NULL, ?, ?, ?, ?, ?)");
+            for (const row of schedule) {
+              insInst.run(uid("inst"), newId, row.installmentNumber, row.totalInstallments, row.dueDate, row.amount, String(instPlan.notes || "").trim(), user.id, ts, user.id, ts);
             }
           }
 
@@ -1045,18 +1149,33 @@ const server = http.createServer(async (req, res) => {
       const salePrice = round2(body.salePrice);
       const saleDate = String(body.saleDate || todayISO());
       const splitRows = Array.isArray(body.splitRows) ? body.splitRows.filter((r) => r.boxId && round2(r.amount) > 0) : [];
-      const sum = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
-      if (salePrice <= 0 || !splitRows.length || Math.abs(sum - salePrice) > 0.01) {
-        return sendJSON(res, 400, { error: "Verificá el precio de venta y la distribución en cajas." });
+      const paidUpfront = round2(splitRows.reduce((s, r) => s + round2(r.amount), 0));
+      const instPlan = body.installmentsPlan && Number(body.installmentsPlan.count) > 0 ? body.installmentsPlan : null;
+
+      if (salePrice <= 0) {
+        return sendJSON(res, 400, { error: "Ingresá un precio de venta válido." });
+      }
+      if (paidUpfront > salePrice + 0.01) {
+        return sendJSON(res, 400, { error: "El cobro inicial no puede superar el precio de venta." });
+      }
+      if (!instPlan && (!splitRows.length || Math.abs(paidUpfront - salePrice) > 0.01)) {
+        return sendJSON(res, 400, { error: "La suma cobrada en cajas debe coincidir con el precio de venta o activar cuotas por el saldo." });
+      }
+
+      const schedule = instPlan
+        ? buildInstallmentSchedule({ ...instPlan, totalFinanced: Math.max(0, round2(salePrice - paidUpfront)) })
+        : [];
+      if (instPlan && schedule.length === 0) {
+        return sendJSON(res, 400, { error: "Verificá la cantidad y monto de las cuotas a cobrar." });
       }
 
       const ts = nowISO();
-      const summary = `Vendió ${existing.brand} ${existing.model}${existing.plate ? ` (${existing.plate})` : ""} por ${moneyFmt(salePrice)}`;
+      const summary = `Vendió ${existing.brand} ${existing.model}${existing.plate ? ` (${existing.plate})` : ""} por ${moneyFmt(salePrice)}${schedule.length ? ` (${schedule.length} cuotas)` : ""}`;
 
       runTx(() => {
         if (body.extraExpense && round2(body.extraExpense.amount) > 0 && body.extraExpense.boxId) {
           db.prepare(
-            "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'egreso', 'gasto_vehiculo', 'Comisión', ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)"
+            "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'egreso', 'gasto_vehiculo', 'Comisión', ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)"
           ).run(
             uid("mv"), saleDate,
             String(body.extraExpense.description || "Gasto de venta").trim(),
@@ -1066,14 +1185,23 @@ const server = http.createServer(async (req, res) => {
           );
         }
 
-        const grp = splitRows.length > 1 ? uid("grp") : null;
-        const insMov = db.prepare(
-          "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'ingreso', 'venta_vehiculo', 'Venta', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)"
-        );
-        for (const r of splitRows) {
-          const bx = db.prepare("SELECT name FROM boxes WHERE id = ?").get(r.boxId);
-          const desc = `Venta ${existing.brand} ${existing.model}${existing.plate ? ` (${existing.plate})` : ""}${splitRows.length > 1 ? ` — ${bx?.name || ""}` : ""}`;
-          insMov.run(uid("mv"), saleDate, desc, round2(r.amount), r.boxId, vehId, grp, user.id, ts, user.id, ts);
+        if (splitRows.length > 0) {
+          const grp = splitRows.length > 1 ? uid("grp") : null;
+          const insMov = db.prepare(
+            "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'ingreso', 'venta_vehiculo', 'Venta', ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)"
+          );
+          for (const r of splitRows) {
+            const bx = db.prepare("SELECT name FROM boxes WHERE id = ?").get(r.boxId);
+            const desc = `Venta ${existing.brand} ${existing.model}${existing.plate ? ` (${existing.plate})` : ""}${schedule.length ? " (Entrega)" : ""}${splitRows.length > 1 ? ` — ${bx?.name || ""}` : ""}`;
+            insMov.run(uid("mv"), saleDate, desc, round2(r.amount), r.boxId, vehId, grp, user.id, ts, user.id, ts);
+          }
+        }
+
+        if (schedule.length > 0) {
+          const insInst = db.prepare("INSERT INTO installments (id, vehicle_id, direction, installment_number, total_installments, due_date, amount, paid_amount, status, paid_date, box_id, notes, created_by, created_at, updated_by, updated_at) VALUES (?, ?, 'cobrar', ?, ?, ?, ?, 0, 'pendiente', NULL, NULL, ?, ?, ?, ?, ?)");
+          for (const row of schedule) {
+            insInst.run(uid("inst"), vehId, row.installmentNumber, row.totalInstallments, row.dueDate, row.amount, String(instPlan.notes || "").trim(), user.id, ts, user.id, ts);
+          }
         }
 
         db.prepare(`
@@ -1114,7 +1242,8 @@ const server = http.createServer(async (req, res) => {
             updated_by = ?, updated_at = ?
           WHERE id = ?
         `).run(user.id, nowISO(), vehId);
-        db.prepare("DELETE FROM movements WHERE vehicle_id = ? AND category = 'venta_vehiculo'").run(vehId);
+        db.prepare("DELETE FROM movements WHERE vehicle_id = ? AND category IN ('venta_vehiculo', 'cobro_cuota_venta')").run(vehId);
+        db.prepare("DELETE FROM installments WHERE vehicle_id = ? AND direction = 'cobrar'").run(vehId);
         logAudit("vehicle", vehId, "revert_sale", summary, user);
         bumpRevision();
       });
@@ -1251,11 +1380,127 @@ const server = http.createServer(async (req, res) => {
         } else {
           db.prepare("DELETE FROM movements WHERE id = ?").run(mvId);
         }
+        if (existing.installment_id) {
+          db.prepare("UPDATE installments SET status = 'pendiente', paid_amount = 0, paid_date = NULL, box_id = NULL, updated_by = ?, updated_at = ? WHERE id = ?")
+            .run(user.id, nowISO(), existing.installment_id);
+        }
         logAudit("movement", mvId, "delete", summary, user);
         bumpRevision();
       });
 
       const state = broadcastSync({ action: "movement_delete", summary, user, clientId: body.clientId });
+      return sendJSON(res, 200, { ok: true, state });
+    }
+
+    // -------------------------------------------------------------------------
+    // INSTALLMENTS (CUOTAS POR PAGAR / COBRAR)
+    // -------------------------------------------------------------------------
+    if (method === "POST" && pathname === "/api/installments") {
+      const body = await parseBody(req);
+      const user = requireUser(req, body);
+      const vehicleId = String(body.vehicleId || "");
+      const veh = db.prepare("SELECT id, brand, model, plate FROM vehicles WHERE id = ?").get(vehicleId);
+      if (!veh) return sendJSON(res, 404, { error: "Vehículo no encontrado." });
+
+      const direction = body.direction === "pagar" ? "pagar" : "cobrar";
+      const ts = nowISO();
+      const notes = String(body.notes || "").trim();
+
+      let rowsToInsert = [];
+      if (body.plan && Number(body.plan.count) > 0) {
+        rowsToInsert = buildInstallmentSchedule(body.plan);
+      } else {
+        const amount = round2(body.amount);
+        const dueDate = String(body.dueDate || todayISO());
+        if (amount <= 0) return sendJSON(res, 400, { error: "Ingresá un monto válido para la cuota." });
+        const existingCount = db.prepare("SELECT COUNT(*) AS c FROM installments WHERE vehicle_id = ? AND direction = ?").get(vehicleId, direction).c;
+        const n = Number(body.installmentNumber) || (existingCount + 1);
+        const tot = Number(body.totalInstallments) || Math.max(n, existingCount + 1);
+        rowsToInsert = [{ installmentNumber: n, totalInstallments: tot, dueDate, amount }];
+      }
+
+      if (!rowsToInsert.length) {
+        return sendJSON(res, 400, { error: "Verificá la cantidad y el monto de las cuotas." });
+      }
+
+      const summary = `Agregó ${rowsToInsert.length} cuota(s) a ${direction === "cobrar" ? "cobrar" : "pagar"} en ${veh.brand} ${veh.model}`;
+      runTx(() => {
+        const insInst = db.prepare("INSERT INTO installments (id, vehicle_id, direction, installment_number, total_installments, due_date, amount, paid_amount, status, paid_date, box_id, notes, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pendiente', NULL, NULL, ?, ?, ?, ?, ?)");
+        for (const r of rowsToInsert) {
+          insInst.run(uid("inst"), vehicleId, direction, r.installmentNumber, r.totalInstallments, r.dueDate, r.amount, notes, user.id, ts, user.id, ts);
+        }
+        logAudit("installment", vehicleId, "create", summary, user);
+        bumpRevision();
+      });
+
+      const state = broadcastSync({ action: "installment_create", summary, user, clientId: body.clientId });
+      return sendJSON(res, 201, { ok: true, state });
+    }
+
+    const instSettleMatch = pathname.match(/^\/api\/installments\/([^/]+)\/settle$/);
+    if (instSettleMatch && method === "POST") {
+      const instId = decodeURIComponent(instSettleMatch[1]);
+      const body = await parseBody(req);
+      const user = requireUser(req, body);
+      const inst = db.prepare("SELECT * FROM installments WHERE id = ?").get(instId);
+      if (!inst) return sendJSON(res, 404, { error: "Cuota no encontrada." });
+      if (inst.status !== "pendiente") return sendJSON(res, 400, { error: "Esta cuota ya fue registrada." });
+
+      const boxId = String(body.boxId || "");
+      const box = db.prepare("SELECT name FROM boxes WHERE id = ?").get(boxId);
+      if (!box) return sendJSON(res, 404, { error: "Elegí una caja válida." });
+
+      const veh = db.prepare("SELECT brand, model, plate FROM vehicles WHERE id = ?").get(inst.vehicle_id);
+      const paidAmount = round2(body.amount) > 0 ? round2(body.amount) : round2(inst.amount);
+      const paidDate = String(body.date || todayISO());
+      const isCobrar = inst.direction === "cobrar";
+      const newStatus = isCobrar ? "cobrada" : "pagada";
+      const kind = isCobrar ? "ingreso" : "egreso";
+      const category = isCobrar ? "cobro_cuota_venta" : "pago_cuota_compra";
+      const subcat = isCobrar ? "Cobro cuota venta" : "Pago cuota compra";
+      const vehLabel = veh ? `${veh.brand} ${veh.model}${veh.plate ? ` (${veh.plate})` : ""}` : "Vehículo";
+      const defaultDesc = `${isCobrar ? "Cobro" : "Pago"} cuota ${inst.installment_number}/${inst.total_installments} — ${vehLabel}`;
+      const description = String(body.description || "").trim() || defaultDesc;
+      const notes = body.notes !== undefined ? String(body.notes || "").trim() : (inst.notes || "");
+      const ts = nowISO();
+      const mvId = uid("mv");
+      const summary = `${isCobrar ? "Cobró" : "Pagó"} cuota ${inst.installment_number}/${inst.total_installments} de ${vehLabel} (${moneyFmt(paidAmount)}) en ${box.name}`;
+
+      runTx(() => {
+        db.prepare(
+          "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)"
+        ).run(mvId, paidDate, kind, category, subcat, description, paidAmount, boxId, inst.vehicle_id, inst.id, user.id, ts, user.id, ts);
+
+        db.prepare(
+          "UPDATE installments SET status = ?, paid_amount = ?, paid_date = ?, box_id = ?, notes = ?, updated_by = ?, updated_at = ? WHERE id = ?"
+        ).run(newStatus, paidAmount, paidDate, boxId, notes, user.id, ts, inst.id);
+
+        logAudit("installment", inst.id, "settle", summary, user);
+        bumpRevision();
+      });
+
+      const state = broadcastSync({ action: "installment_settle", summary, user, clientId: body.clientId });
+      return sendJSON(res, 200, { ok: true, movementId: mvId, state });
+    }
+
+    const instMatch = pathname.match(/^\/api\/installments\/([^/]+)$/);
+    if (instMatch && method === "DELETE") {
+      const instId = decodeURIComponent(instMatch[1]);
+      const body = await parseBody(req).catch(() => ({}));
+      const user = requireUser(req, body);
+      const inst = db.prepare("SELECT * FROM installments WHERE id = ?").get(instId);
+      if (!inst) return sendJSON(res, 404, { error: "Cuota no encontrada." });
+
+      const veh = db.prepare("SELECT brand, model FROM vehicles WHERE id = ?").get(inst.vehicle_id);
+      const summary = `Eliminó cuota ${inst.installment_number}/${inst.total_installments}${veh ? ` de ${veh.brand} ${veh.model}` : ""}`;
+      runTx(() => {
+        db.prepare("DELETE FROM movements WHERE installment_id = ?").run(instId);
+        db.prepare("DELETE FROM installments WHERE id = ?").run(instId);
+        logAudit("installment", instId, "delete", summary, user);
+        bumpRevision();
+      });
+
+      const state = broadcastSync({ action: "installment_delete", summary, user, clientId: body.clientId });
       return sendJSON(res, 200, { ok: true, state });
     }
 
@@ -1425,7 +1670,7 @@ const server = http.createServer(async (req, res) => {
 
       try {
         runTx(() => {
-          db.exec("DELETE FROM vehicle_photos; DELETE FROM movements; DELETE FROM vehicles; DELETE FROM boxes; DELETE FROM categories;");
+          db.exec("DELETE FROM installments; DELETE FROM vehicle_photos; DELETE FROM movements; DELETE FROM vehicles; DELETE FROM boxes; DELETE FROM categories;");
 
           const insBox = db.prepare("INSERT INTO boxes (id, name, type, color, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
           for (const b of backup.boxes) {
@@ -1474,13 +1719,26 @@ const server = http.createServer(async (req, res) => {
             }
           }
 
-          const insMov = db.prepare("INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+          const insMov = db.prepare("INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
           for (const m of backup.movements) {
             insMov.run(
               m.id || uid("mv"), m.date || todayISO(), m.kind, m.category, m.subcategory || "",
-              m.description || "", round2(m.amount), m.boxId, m.vehicleId || null, m.transferPairId || null, m.groupId || null,
+              m.description || "", round2(m.amount), m.boxId, m.vehicleId || null, m.installmentId || null, m.transferPairId || null, m.groupId || null,
               m.createdBy || user.id, m.createdAt || ts, m.updatedBy || user.id, m.updatedAt || ts
             );
+          }
+
+          if (Array.isArray(backup.installments)) {
+            const insInst = db.prepare("INSERT INTO installments (id, vehicle_id, direction, installment_number, total_installments, due_date, amount, paid_amount, status, paid_date, box_id, notes, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            for (const inst of backup.installments) {
+              insInst.run(
+                inst.id || uid("inst"), inst.vehicleId, inst.direction || "cobrar",
+                inst.installmentNumber || 1, inst.totalInstallments || 1,
+                inst.dueDate || todayISO(), round2(inst.amount), round2(inst.paidAmount),
+                inst.status || "pendiente", inst.paidDate || null, inst.boxId || null, inst.notes || "",
+                inst.createdBy || user.id, inst.createdAt || ts, inst.updatedBy || user.id, inst.updatedAt || ts
+              );
+            }
           }
 
           setMeta("is_demo", "0");
@@ -1503,7 +1761,7 @@ const server = http.createServer(async (req, res) => {
       const oldPhotos = db.prepare("SELECT filename FROM vehicle_photos").all();
 
       runTx(() => {
-        db.exec("DELETE FROM vehicle_photos; DELETE FROM movements; DELETE FROM vehicles; DELETE FROM boxes; DELETE FROM categories; DELETE FROM audit_log;");
+        db.exec("DELETE FROM installments; DELETE FROM vehicle_photos; DELETE FROM movements; DELETE FROM vehicles; DELETE FROM boxes; DELETE FROM categories; DELETE FROM audit_log;");
         seedDefaultBoxesAndCategories(user.id);
         setMeta("is_demo", "0");
         logAudit("system", null, "update", "Inició la base de datos en cero (conservando 5 cajas base)", user);
