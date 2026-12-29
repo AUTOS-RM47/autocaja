@@ -958,8 +958,19 @@
           ${!locked ? `<button type="button" class="btn btn-ghost btn-sm" data-close-modal>✕</button>` : ""}
         </div>
         <div class="modal-body" style="display:flex; flex-direction:column; gap:0.9rem; font-size:0.8rem;">
+          <div class="surface-subtle" style="padding:0.85rem; display:flex; flex-direction:column; gap:0.45rem; border-color:color-mix(in srgb, var(--primary) 35%, var(--border));">
+            <strong>¿Ya conectaste la Notebook u otro celular?</strong>
+            <div style="color:var(--muted-foreground); font-size:0.75rem;">
+              Pegá acá el <strong>Enlace Mágico</strong> que copiaste desde Ajustes en tu otro dispositivo y te conectás directo:
+            </div>
+            <div style="display:flex; gap:0.4rem;">
+              <input id="sb-magic-inp" type="text" class="input-base" placeholder="https://autos-rm47.github.io/autocaja/?cfg=..." />
+              <button type="button" id="sb-magic-btn" class="btn btn-primary btn-sm">Conectar</button>
+            </div>
+          </div>
+
           <div class="surface-subtle" style="padding:0.85rem; display:flex; flex-direction:column; gap:0.45rem;">
-            <strong>Paso 1: Creá tu base gratis en Supabase</strong>
+            <strong>Paso 1 (si es el primer dispositivo): Creá tu base gratis en Supabase</strong>
             <div style="color:var(--muted-foreground); line-height:1.45;">
               1. Entrá a <a href="https://supabase.com" target="_blank" style="color:var(--primary); font-weight:700;">supabase.com</a> → <strong>Start your project</strong> (con tu GitHub).<br>
               2. Tocá <strong>New project</strong>, poné nombre <code>autocaja</code>, una contraseña cualquiera y tocá <strong>Create new project</strong>.<br>
@@ -973,15 +984,15 @@
           <form id="sb-cfg-form" class="surface-subtle" style="padding:0.85rem; display:flex; flex-direction:column; gap:0.65rem;">
             <strong>Paso 2: Pegá tus 2 datos de conexión</strong>
             <div style="color:var(--muted-foreground); font-size:0.75rem;">
-              En Supabase tocá <strong>Project Settings (engranaje) → API</strong> (o <em>Connect</em>):
+              En Supabase tocá <strong>Settings (engranaje) → API Keys</strong> (Publishable) y <strong>Data API</strong> (API URL):
             </div>
             <div>
               <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Project URL *</label>
               <input id="sb-url" type="url" required class="input-base" value="${esc(existing.url)}" placeholder="https://abcdefghij.supabase.co" />
             </div>
             <div>
-              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Anon / Public Key *</label>
-              <textarea id="sb-key" rows="2" required class="input-base" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">${esc(existing.key)}</textarea>
+              <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Publishable / Anon Key *</label>
+              <textarea id="sb-key" rows="2" required class="input-base" placeholder="sb_publishable_... o eyJ...">${esc(existing.key)}</textarea>
             </div>
             <div id="sb-err" class="hidden" style="padding:0.55rem; border-radius:0.45rem; background:color-mix(in srgb, var(--error) 14%, transparent); color:var(--error); font-weight:600;"></div>
             <button type="submit" id="sb-save-btn" class="btn btn-primary">✓ Probar y Conectar</button>
@@ -989,6 +1000,24 @@
         </div>
       `, "modal-md", (el) => {
         el.querySelectorAll("[data-close-modal]").forEach((b) => b.onclick = () => closeModal());
+        el.querySelector("#sb-magic-btn").onclick = async () => {
+          const raw = el.querySelector("#sb-magic-inp").value.trim();
+          const errEl = el.querySelector("#sb-err");
+          errEl.classList.add("hidden");
+          try {
+            const parsedUrl = new URL(raw);
+            const cfgParam = parsedUrl.searchParams.get("cfg");
+            if (!cfgParam) throw new Error("Ese enlace no contiene los datos de conexión (?cfg=...).");
+            const decoded = JSON.parse(decodeURIComponent(escape(atob(cfgParam))));
+            if (!decoded?.url || !decoded?.key) throw new Error("Enlace mágico inválido.");
+            el.querySelector("#sb-url").value = decoded.url;
+            el.querySelector("#sb-key").value = decoded.key;
+            el.querySelector("#sb-cfg-form").requestSubmit();
+          } catch (err) {
+            errEl.textContent = err.message || "Pegá el enlace mágico completo copiado desde la Notebook.";
+            errEl.classList.remove("hidden");
+          }
+        };
         el.querySelector("#sb-copy-sql").onclick = async () => {
           try {
             await navigator.clipboard.writeText(window.AutoCajaSupabase.SETUP_SQL_TEXT);
