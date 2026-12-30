@@ -734,6 +734,11 @@
       stockView: "cards",
       cuotasFilter: "pendientes",
       cuotasSearch: "",
+      chartPeriod: "6m",
+      chartYM: "",
+      chartYear: "",
+      chartFrom: "",
+      chartTo: "",
       movBox: "todas",
       movKind: "todos",
       movCat: "todas",
@@ -776,11 +781,145 @@
       if (!iso) return "—";
       try {
         const d = new Date(iso);
-        return d.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+        return d.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
       } catch (_) {
         return iso;
       }
     };
+    const isoToDMY = (iso) => {
+      if (!iso) return "";
+      const p = String(iso).trim().split("-");
+      return p.length === 3 ? `${p[2].slice(0, 2).padStart(2, "0")}/${p[1].padStart(2, "0")}/${p[0]}` : "";
+    };
+    const dmyToISO = (dmy) => {
+      const m = String(dmy || "").trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (!m) return null;
+      const d = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      const y = parseInt(m[3], 10);
+      if (y < 1900 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      const dt = new Date(y, mo - 1, d);
+      if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+      return `${String(y).padStart(4, "0")}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    };
+    function upgradeDateInputs(root) {
+      if (!root) return;
+      root.querySelectorAll('input[type="date"]:not([data-dmy-native])').forEach((orig) => {
+        const isoVal = orig.value || "";
+        const isReq = orig.hasAttribute("required");
+        const wrap = document.createElement("div");
+        wrap.className = "dmy-date-wrap";
+        wrap.style.cssText = "position:relative; display:flex; align-items:center; width:100%; flex:1; min-width:118px;";
+
+        const isoInput = document.createElement("input");
+        isoInput.type = "hidden";
+        if (orig.id) isoInput.id = orig.id;
+        if (orig.name) isoInput.name = orig.name;
+        isoInput.value = isoVal;
+
+        const txt = document.createElement("input");
+        txt.type = "text";
+        txt.className = orig.className || "input-base";
+        txt.style.cssText = (orig.getAttribute("style") || "") + "; padding-right:2rem;";
+        txt.classList.add("tabular-nums");
+        txt.inputMode = "numeric";
+        txt.maxLength = 10;
+        txt.placeholder = orig.getAttribute("title") ? `${orig.getAttribute("title")} (DD/MM/AAAA)` : "DD/MM/AAAA";
+        if (orig.title) txt.title = `${orig.title} (DD/MM/AAAA)`;
+        if (isReq) txt.required = true;
+        txt.value = isoToDMY(isoVal);
+
+        const icon = document.createElement("span");
+        icon.textContent = "📅";
+        icon.style.cssText = "position:absolute; right:0.45rem; pointer-events:none; font-size:0.82rem; opacity:0.75; line-height:1;";
+
+        const picker = document.createElement("input");
+        picker.type = "date";
+        picker.setAttribute("data-dmy-native", "1");
+        picker.tabIndex = -1;
+        picker.setAttribute("aria-label", orig.title || "Seleccionar fecha");
+        picker.value = isoVal;
+        picker.style.cssText = "position:absolute; right:0; top:0; width:2.1rem; height:100%; opacity:0; cursor:pointer; border:none; margin:0; padding:0;";
+
+        const emit = () => {
+          isoInput.dispatchEvent(new Event("input", { bubbles: true }));
+          isoInput.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+
+        txt.addEventListener("input", (e) => {
+          const digits = txt.value.replace(/\D/g, "").slice(0, 8);
+          if (e.inputType && !e.inputType.startsWith("delete")) {
+            let formatted = digits;
+            if (digits.length > 4) formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+            else if (digits.length > 2) formatted = `${digits.slice(0, 2)}/${digits.slice(2)}`;
+            txt.value = formatted;
+          }
+          const cleaned = txt.value.trim();
+          if (!cleaned) {
+            txt.setCustomValidity(isReq ? "Ingresá una fecha válida (DD/MM/AAAA)" : "");
+            txt.style.borderColor = "";
+            if (!isReq && isoInput.value !== "") {
+              isoInput.value = "";
+              picker.value = "";
+              emit();
+            }
+            return;
+          }
+          const parsed = dmyToISO(cleaned);
+          if (parsed) {
+            txt.setCustomValidity("");
+            txt.style.borderColor = "";
+            if (isoInput.value !== parsed) {
+              isoInput.value = parsed;
+              picker.value = parsed;
+              emit();
+            }
+          } else if (cleaned.length >= 10) {
+            txt.setCustomValidity("Fecha inválida. Usá formato DD/MM/AAAA");
+            txt.style.borderColor = "var(--error)";
+          }
+        });
+
+        txt.addEventListener("blur", () => {
+          const cleaned = txt.value.trim();
+          if (!cleaned) {
+            txt.setCustomValidity(isReq ? "Ingresá una fecha (DD/MM/AAAA)" : "");
+            return;
+          }
+          const parsed = dmyToISO(cleaned);
+          if (parsed) {
+            txt.value = isoToDMY(parsed);
+            txt.setCustomValidity("");
+            txt.style.borderColor = "";
+            if (isoInput.value !== parsed) {
+              isoInput.value = parsed;
+              picker.value = parsed;
+              emit();
+            }
+          } else {
+            txt.setCustomValidity("Fecha inválida. Usá formato DD/MM/AAAA");
+            txt.style.borderColor = "var(--error)";
+          }
+        });
+
+        picker.addEventListener("change", () => {
+          if (!picker.value) return;
+          txt.value = isoToDMY(picker.value);
+          txt.setCustomValidity("");
+          txt.style.borderColor = "";
+          if (isoInput.value !== picker.value) {
+            isoInput.value = picker.value;
+            emit();
+          }
+        });
+
+        wrap.appendChild(isoInput);
+        wrap.appendChild(txt);
+        wrap.appendChild(icon);
+        wrap.appendChild(picker);
+        orig.replaceWith(wrap);
+      });
+    }
     const daysBetween = (startISO, endISO) => {
       if (!startISO) return 0;
       const d1 = new Date(startISO + "T00:00:00");
@@ -1112,6 +1251,64 @@
       return { total: round2(total), operative: round2(operative), aportes: round2(aportes) };
     }
 
+    function normStr(s) {
+      return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    }
+
+    function inferPartnerFromBox(boxId) {
+      const b = getBoxById(boxId);
+      const hay = normStr(`${boxId || ""} ${b?.name || ""}`);
+      for (const u of (state.users || [])) {
+        const first = normStr(u.name.split(" ")[0]);
+        if (hay.includes(normStr(u.id)) || (first && hay.includes(first))) return u.id;
+      }
+      return null;
+    }
+
+    function getMovementPartnerId(m) {
+      if (!m) return null;
+      if (m.partnerId) return m.partnerId;
+      const desc = normStr(m.description);
+      for (const u of (state.users || [])) {
+        const first = normStr(u.name.split(" ")[0]);
+        if (desc.includes(normStr(u.name)) || (first && desc.includes(first))) return u.id;
+      }
+      const fromBox = inferPartnerFromBox(m.boxId);
+      if (fromBox) return fromBox;
+      return m.createdBy || state.users?.[0]?.id || null;
+    }
+
+    function getPartnerStats() {
+      const map = new Map();
+      for (const u of (state.users || [])) {
+        map.set(u.id, { user: u, aportes: 0, retiros: 0, neto: 0, aportesCount: 0, retirosCount: 0 });
+      }
+      for (const m of (state.movements || [])) {
+        const isAporte = m.category === "aporte" || (m.kind === "ingreso" && normStr(m.subcategory) === "aporte de socio");
+        const isRetiro = m.category === "retiro" || (m.kind === "egreso" && normStr(m.subcategory) === "retiro de socio");
+        if (!isAporte && !isRetiro) continue;
+        const pid = getMovementPartnerId(m);
+        if (!pid) continue;
+        if (!map.has(pid)) {
+          const u = getUserById(pid) || { id: pid, name: pid, initials: pid.slice(0, 2).toUpperCase(), color: "#64748b" };
+          map.set(pid, { user: u, aportes: 0, retiros: 0, neto: 0, aportesCount: 0, retirosCount: 0 });
+        }
+        const entry = map.get(pid);
+        const amt = Number(m.amount) || 0;
+        if (isAporte) {
+          entry.aportes = round2(entry.aportes + amt);
+          entry.aportesCount++;
+        } else {
+          entry.retiros = round2(entry.retiros + amt);
+          entry.retirosCount++;
+        }
+      }
+      for (const entry of map.values()) {
+        entry.neto = round2(entry.aportes - entry.retiros);
+      }
+      return Array.from(map.values());
+    }
+
     function getVehicleExpenses(vehicleId) {
       return state.movements
         .filter((m) => m.vehicleId === vehicleId && m.category === "gasto_vehiculo" && m.kind === "egreso")
@@ -1336,6 +1533,7 @@
         document.addEventListener("keydown", modalEscHandler);
       }
       document.body.style.overflow = "hidden";
+      upgradeDateInputs(bg);
       if (onMount) onMount(bg);
     }
 
@@ -1742,19 +1940,7 @@
         }
       }
 
-      const months = [];
-      for (let i = 5; i >= 0; i--) months.push(addMonthsToYM(currentYM, -i));
-      const monthlyData = months.map((ym) => {
-        let ing = 0, eg = 0;
-        for (const m of state.movements) {
-          if (m.category === "transferencia" || m.category === "saldo_inicial") continue;
-          if ((m.date || "").startsWith(ym)) {
-            if (m.kind === "ingreso") ing += Number(m.amount) || 0;
-            else eg += Number(m.amount) || 0;
-          }
-        }
-        return { ym, label: monthLabel(ym), ing: round2(ing), eg: round2(eg) };
-      });
+      const chartStats = buildIncomeExpenseChartData();
 
       const featuredStock = [...disponibles].sort((a, b) => (b.purchaseDate || "").localeCompare(a.purchaseDate || "")).slice(0, 4);
       const recentAudit = (state.auditLog || []).slice(0, 8);
@@ -1853,18 +2039,58 @@
 
           <!-- Charts -->
           <div class="lg-grid-2">
-            <div class="surface-card" style="padding:1rem;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+            <div class="surface-card" style="padding:1rem; display:flex; flex-direction:column; gap:0.65rem;">
+              <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
                 <div>
                   <h2 style="margin:0; font-size:0.9rem; font-weight:700;">Ingresos vs Egresos</h2>
-                  <div style="font-size:0.74rem; color:var(--muted-foreground);">Últimos 6 meses (sin transferencias)</div>
+                  <div style="font-size:0.74rem; color:var(--muted-foreground);">${esc(chartStats.subtitle)} (sin transferencias)</div>
                 </div>
-                <div style="display:flex; gap:0.75rem; font-size:0.72rem; color:var(--muted-foreground);">
-                  <span>● <span style="color:var(--success);">Ingresos</span></span>
-                  <span>● <span style="color:var(--error);">Egresos</span></span>
+                <select id="res-chart-period" class="input-base" style="width:auto; min-width:170px; font-size:0.76rem; padding:0.32rem 0.55rem;">
+                  <option value="6m" ${ui.chartPeriod === "6m" ? "selected" : ""}>Últimos 6 meses</option>
+                  <option value="12m" ${ui.chartPeriod === "12m" ? "selected" : ""}>Últimos 12 meses</option>
+                  <option value="month" ${ui.chartPeriod === "month" ? "selected" : ""}>Mensual (por semanas)</option>
+                  <option value="year" ${ui.chartPeriod === "year" ? "selected" : ""}>Año puntual (Ene–Dic)</option>
+                  <option value="annual" ${ui.chartPeriod === "annual" ? "selected" : ""}>Anual (año por año)</option>
+                  <option value="all" ${ui.chartPeriod === "all" ? "selected" : ""}>Histórico completo</option>
+                  <option value="custom" ${ui.chartPeriod === "custom" ? "selected" : ""}>Personalizado (Desde / Hasta)</option>
+                </select>
+              </div>
+
+              ${ui.chartPeriod === "month" ? `
+                <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
+                  <select id="res-chart-m" class="input-base" style="width:auto; font-size:0.76rem; padding:0.3rem 0.5rem;">
+                    ${["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"].map((mn, idx) => {
+                      const mm = String(idx + 1).padStart(2, "0");
+                      return `<option value="${mm}" ${chartStats.selM === mm ? "selected" : ""}>${mn}</option>`;
+                    }).join("")}
+                  </select>
+                  <select id="res-chart-y" class="input-base" style="width:auto; font-size:0.76rem; padding:0.3rem 0.5rem;">
+                    ${chartStats.years.map((yr) => `<option value="${yr}" ${chartStats.selY === yr ? "selected" : ""}>${yr}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ui.chartPeriod === "year" ? `
+                <div style="display:flex; gap:0.45rem; align-items:center;">
+                  <select id="res-chart-y" class="input-base" style="width:auto; font-size:0.76rem; padding:0.3rem 0.5rem;">
+                    ${chartStats.years.map((yr) => `<option value="${yr}" ${chartStats.selY === yr ? "selected" : ""}>Año ${yr}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ui.chartPeriod === "custom" ? `
+                <div style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
+                  <input type="date" id="res-chart-from" class="input-base" style="font-size:0.76rem;" value="${esc(chartStats.fromISO)}" title="Desde" />
+                  <input type="date" id="res-chart-to" class="input-base" style="font-size:0.76rem;" value="${esc(chartStats.toISO)}" title="Hasta" />
+                </div>
+              ` : ""}
+
+              <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.5rem; font-size:0.74rem; padding:0.42rem 0.65rem; border-radius:0.45rem; background:color-mix(in srgb, var(--foreground) 4%, var(--card));">
+                <div class="tabular-nums" style="display:flex; flex-wrap:wrap; gap:0.85rem;">
+                  <span>● Ingresos: <strong style="color:var(--success);">${fmtMoney(chartStats.totalIng)}</strong></span>
+                  <span>● Egresos: <strong style="color:var(--error);">${fmtMoney(chartStats.totalEg)}</strong></span>
+                </div>
+                <div class="tabular-nums" style="font-weight:800; color:${(chartStats.totalIng - chartStats.totalEg) >= 0 ? "var(--success)" : "var(--error)"};">
+                  Neto: ${fmtMoney(chartStats.totalIng - chartStats.totalEg, { showPlus: true })}
                 </div>
               </div>
-              ${buildMonthlyChartSVG(monthlyData)}
+              ${buildMonthlyChartSVG(chartStats.buckets)}
             </div>
 
             <div class="surface-card" style="padding:1rem;">
@@ -1953,6 +2179,33 @@
         </div>
       `;
 
+      upgradeDateInputs(el);
+      el.querySelector("#res-chart-period")?.addEventListener("change", (e) => {
+        ui.chartPeriod = e.target.value;
+        if (ui.chartPeriod === "custom" && (!ui.chartFrom || !ui.chartTo)) {
+          const curYM = todayISO().slice(0, 7);
+          ui.chartFrom = ui.chartFrom || `${addMonthsToYM(curYM, -2)}-01`;
+          ui.chartTo = ui.chartTo || todayISO();
+        }
+        renderResumen();
+      });
+      el.querySelector("#res-chart-m")?.addEventListener("change", (e) => {
+        const yr = (ui.chartYM || todayISO().slice(0, 7)).slice(0, 4);
+        ui.chartYM = `${yr}-${e.target.value}`;
+        renderResumen();
+      });
+      el.querySelector("#res-chart-y")?.addEventListener("change", (e) => {
+        if (ui.chartPeriod === "month") {
+          const mo = (ui.chartYM || todayISO().slice(0, 7)).slice(5, 7);
+          ui.chartYM = `${e.target.value}-${mo}`;
+        } else {
+          ui.chartYear = e.target.value;
+        }
+        renderResumen();
+      });
+      el.querySelector("#res-chart-from")?.addEventListener("change", (e) => { ui.chartFrom = e.target.value; renderResumen(); });
+      el.querySelector("#res-chart-to")?.addEventListener("change", (e) => { ui.chartTo = e.target.value; renderResumen(); });
+
       el.querySelector("#res-btn-transfer")?.addEventListener("click", () => openMovementModal({ mode: "transferencia" }));
       el.querySelector("#res-btn-new-box")?.addEventListener("click", () => openBoxModal());
       el.querySelector("#res-go-stock")?.addEventListener("click", () => { ui.stockStatus = "disponible"; switchTab("stock"); });
@@ -1966,11 +2219,135 @@
       el.querySelectorAll("[data-quick-sale]").forEach((n) => n.onclick = () => openSaleModal(n.dataset.quickSale));
     }
 
+    function buildIncomeExpenseChartData() {
+      const today = todayISO();
+      const currentYM = today.slice(0, 7);
+      const currentYear = today.slice(0, 4);
+      const movs = (state.movements || []).filter((m) => m.category !== "transferencia" && m.category !== "saldo_inicial" && m.date);
+
+      const yearSet = new Set([currentYear]);
+      for (const m of movs) {
+        const y = String(m.date).slice(0, 4);
+        if (/^\d{4}$/.test(y)) yearSet.add(y);
+      }
+      const years = Array.from(yearSet).sort().reverse();
+      const period = ui.chartPeriod || "6m";
+      const selYM = ui.chartYM || currentYM;
+      const selY = period === "month" ? selYM.slice(0, 4) : (ui.chartYear || currentYear);
+      const selM = selYM.slice(5, 7);
+      const fromISO = ui.chartFrom || `${addMonthsToYM(currentYM, -2)}-01`;
+      const toISO = ui.chartTo || today;
+
+      let buckets = [];
+      let subtitle = "Últimos 6 meses";
+
+      const sumRange = (list) => {
+        let ing = 0, eg = 0;
+        for (const m of list) {
+          if (m.kind === "ingreso") ing += Number(m.amount) || 0;
+          else if (m.kind === "egreso") eg += Number(m.amount) || 0;
+        }
+        return { ing: round2(ing), eg: round2(eg) };
+      };
+
+      if (period === "6m" || period === "12m") {
+        const count = period === "12m" ? 12 : 6;
+        subtitle = period === "12m" ? "Últimos 12 meses" : "Últimos 6 meses";
+        for (let i = count - 1; i >= 0; i--) {
+          const ym = addMonthsToYM(currentYM, -i);
+          const { ing, eg } = sumRange(movs.filter((m) => m.date.startsWith(ym)));
+          buckets.push({ label: monthLabel(ym), ing, eg });
+        }
+      } else if (period === "month") {
+        subtitle = `Mes ${monthLabel(selYM)} (por semanas)`;
+        const monthMovs = movs.filter((m) => m.date.startsWith(selYM));
+        const weeks = [
+          { label: "1–7", min: 1, max: 7 },
+          { label: "8–14", min: 8, max: 14 },
+          { label: "15–21", min: 15, max: 21 },
+          { label: "22–31", min: 22, max: 31 }
+        ];
+        buckets = weeks.map((w) => {
+          const { ing, eg } = sumRange(monthMovs.filter((m) => {
+            const d = parseInt(m.date.slice(8, 10), 10) || 1;
+            return d >= w.min && d.valueOf() <= w.max;
+          }));
+          return { label: w.label, ing, eg };
+        });
+      } else if (period === "year") {
+        subtitle = `Año ${selY} (Ene–Dic)`;
+        for (let m = 1; m <= 12; m++) {
+          const ym = `${selY}-${String(m).padStart(2, "0")}`;
+          const { ing, eg } = sumRange(movs.filter((mv) => mv.date.startsWith(ym)));
+          buckets.push({ label: monthLabel(ym).split(" ")[0], ing, eg });
+        }
+      } else if (period === "annual") {
+        subtitle = "Comparativa anual";
+        const ascYears = Array.from(yearSet).sort();
+        buckets = ascYears.map((yr) => {
+          const { ing, eg } = sumRange(movs.filter((mv) => mv.date.startsWith(yr)));
+          return { label: yr, ing, eg };
+        });
+      } else if (period === "all") {
+        subtitle = "Histórico completo";
+        if (movs.length) {
+          const yms = movs.map((m) => m.date.slice(0, 7)).filter((x) => /^\d{4}-\d{2}$/.test(x)).sort();
+          let cur = yms[0] || currentYM;
+          const last = yms[yms.length - 1] > currentYM ? yms[yms.length - 1] : currentYM;
+          let guard = 0;
+          while (cur <= last && guard++ < 120) {
+            const { ing, eg } = sumRange(movs.filter((mv) => mv.date.startsWith(cur)));
+            buckets.push({ label: monthLabel(cur), ing, eg });
+            cur = addMonthsToYM(cur, 1);
+          }
+        }
+      } else if (period === "custom") {
+        const a = fromISO <= toISO ? fromISO : toISO;
+        const b = fromISO <= toISO ? toISO : fromISO;
+        subtitle = `${fmtDate(a)} al ${fmtDate(b)}`;
+        const spanDays = daysBetween(a, b);
+        const ranged = movs.filter((m) => m.date >= a && m.date <= b);
+        if (spanDays <= 31) {
+          let cur = a;
+          let guard = 0;
+          while (cur <= b && guard++ < 35) {
+            const { ing, eg } = sumRange(ranged.filter((mv) => mv.date === cur));
+            buckets.push({ label: `${cur.slice(8, 10)}/${cur.slice(5, 7)}`, ing, eg });
+            cur = addDaysISO(cur, 1);
+          }
+        } else if (spanDays <= 750) {
+          let cur = a.slice(0, 7);
+          const last = b.slice(0, 7);
+          let guard = 0;
+          while (cur <= last && guard++ < 36) {
+            const { ing, eg } = sumRange(ranged.filter((mv) => mv.date.startsWith(cur)));
+            buckets.push({ label: monthLabel(cur), ing, eg });
+            cur = addMonthsToYM(cur, 1);
+          }
+        } else {
+          const y1 = parseInt(a.slice(0, 4), 10);
+          const y2 = parseInt(b.slice(0, 4), 10);
+          for (let y = y1; y <= y2 && y <= y1 + 30; y++) {
+            const ys = String(y);
+            const { ing, eg } = sumRange(ranged.filter((mv) => mv.date.startsWith(ys)));
+            buckets.push({ label: ys, ing, eg });
+          }
+        }
+      }
+
+      const totalIng = round2(buckets.reduce((s, b) => s + b.ing, 0));
+      const totalEg = round2(buckets.reduce((s, b) => s + b.eg, 0));
+      return { subtitle, buckets, totalIng, totalEg, selM, selY, years, fromISO, toISO };
+    }
+
     function buildMonthlyChartSVG(data) {
+      if (!data || !data.length) {
+        return `<div class="surface-subtle" style="height:170px; display:flex; align-items:center; justify-content:center; font-size:0.78rem; color:var(--muted-foreground); text-align:center; padding:1rem;">No hay ingresos ni egresos registrados en este período.</div>`;
+      }
       const maxVal = Math.max(1, ...data.flatMap((d) => [d.ing, d.eg]));
-      const W = 520, H = 195, padL = 52, padR = 12, padT = 14, padB = 28;
+      const W = Math.max(520, data.length * 50), H = 195, padL = 52, padR = 12, padT = 14, padB = 28;
       const innerW = W - padL - padR, innerH = H - padT - padB;
-      const groupW = innerW / data.length, barW = Math.min(24, groupW * 0.34);
+      const groupW = innerW / data.length, barW = Math.min(24, Math.max(5, groupW * 0.34));
 
       const grid = [0, 0.5, 1].map((f) => {
         const y = padT + innerH * (1 - f);
@@ -1981,15 +2358,16 @@
       const bars = data.map((d, i) => {
         const cx = padL + groupW * i + groupW / 2;
         const hI = (d.ing / maxVal) * innerH, hE = (d.eg / maxVal) * innerH;
+        const fontSize = data.length > 14 ? 10 : 12;
         return `<g>
           <title>${d.label}\nIngresos: ${fmtMoney(d.ing)}\nEgresos: ${fmtMoney(d.eg)}</title>
           <rect x="${cx - barW - 2}" y="${padT + innerH - hI}" width="${barW}" height="${Math.max(0, hI)}" rx="3" fill="var(--success)" opacity="0.9"/>
           <rect x="${cx + 2}" y="${padT + innerH - hE}" width="${barW}" height="${Math.max(0, hE)}" rx="3" fill="var(--error)" opacity="0.88"/>
-          <text x="${cx}" y="${H - 8}" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">${esc(d.label)}</text>
+          <text x="${cx}" y="${H - 8}" text-anchor="middle" fill="var(--muted-foreground)" font-size="${fontSize}">${esc(d.label)}</text>
         </g>`;
       }).join("");
 
-      return `<div class="table-wrap"><svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; min-width:300px;">${grid}${bars}</svg></div>`;
+      return `<div class="table-wrap"><svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; min-width:${Math.min(W, 300)}px;">${grid}${bars}</svg></div>`;
     }
 
     function buildProfitChartSVG(vendidos) {
@@ -2359,6 +2737,45 @@
             </button>
           </div>
 
+          <div class="surface-card" style="padding:1rem; display:flex; flex-direction:column; gap:0.75rem;">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+              <div>
+                <h2 style="margin:0; font-size:0.9rem; font-weight:700;">Aportes y Retiros por Socio</h2>
+                <div style="font-size:0.74rem; color:var(--muted-foreground);">Registro separado por socio sin importar en qué caja ingresó o salió la plata</div>
+              </div>
+            </div>
+            <div class="grid-2">
+              ${getPartnerStats().map((ps) => `
+                <div class="surface-subtle" style="padding:0.85rem; display:flex; flex-direction:column; gap:0.65rem;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem;">
+                    <div style="display:flex; align-items:center; gap:0.5rem;">
+                      <span style="width:28px; height:28px; border-radius:999px; background:${esc(ps.user.color)}; color:#fff; display:inline-flex; align-items:center; justify-content:center; font-size:0.74rem; font-weight:800;">${esc(ps.user.initials)}</span>
+                      <strong style="font-size:0.88rem;">${esc(ps.user.name)}</strong>
+                    </div>
+                    <div style="text-align:right;">
+                      <div style="font-size:0.68rem; color:var(--muted-foreground);">Neto aportado</div>
+                      <strong class="tabular-nums" style="font-size:0.95rem; color:${ps.neto >= 0 ? "var(--foreground)" : "var(--error)"};">${fmtMoney(ps.neto)}</strong>
+                    </div>
+                  </div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; font-size:0.76rem; padding-top:0.45rem; border-top:1px solid var(--border);">
+                    <div>
+                      <span style="color:var(--muted-foreground); display:block;">Aportes (${ps.aportesCount})</span>
+                      <strong class="tabular-nums" style="color:var(--success);">+${fmtMoney(ps.aportes)}</strong>
+                    </div>
+                    <div style="text-align:right;">
+                      <span style="color:var(--muted-foreground); display:block;">Retiros (${ps.retirosCount})</span>
+                      <strong class="tabular-nums" style="color:var(--error);">-${fmtMoney(ps.retiros)}</strong>
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:0.35rem;">
+                    <button type="button" class="btn btn-secondary btn-sm" style="flex:1;" data-partner-aporte="${esc(ps.user.id)}">+ Aporte</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="flex:1;" data-partner-retiro="${esc(ps.user.id)}">- Retiro</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+
           <div class="surface-card" style="padding:1rem; display:flex; flex-direction:column; gap:0.65rem;">
             <h2 style="margin:0; font-size:0.9rem; font-weight:700;">Distribución de Saldos</h2>
             ${boxStats.map(({ box, balance }) => {
@@ -2391,6 +2808,8 @@
       el.querySelectorAll("[data-box-ing]").forEach((b) => b.onclick = () => openMovementModal({ mode: "ingreso", boxId: b.dataset.boxIng }));
       el.querySelectorAll("[data-box-eg]").forEach((b) => b.onclick = () => openMovementModal({ mode: "egreso", boxId: b.dataset.boxEg }));
       el.querySelectorAll("[data-box-hist]").forEach((b) => b.onclick = () => { ui.movBox = b.dataset.boxHist; switchTab("movimientos"); });
+      el.querySelectorAll("[data-partner-aporte]").forEach((b) => b.onclick = () => openMovementModal({ mode: "ingreso", subcategory: "Aporte de socio", partnerId: b.dataset.partnerAporte }));
+      el.querySelectorAll("[data-partner-retiro]").forEach((b) => b.onclick = () => openMovementModal({ mode: "egreso", subcategory: "Retiro de socio", partnerId: b.dataset.partnerRetiro }));
     }
 
     // =========================================================================
@@ -2472,7 +2891,7 @@
                 <option value="general" ${ui.movVehicle === "general" ? "selected" : ""}>Solo sin vehículo</option>
                 ${state.vehicles.map((v) => `<option value="${esc(v.id)}" ${ui.movVehicle === v.id ? "selected" : ""}>${esc(v.brand)} ${esc(v.model)} (${esc(v.plate || "S/P")})</option>`).join("")}
               </select>
-              <div style="display:flex; gap:0.35rem; align-items:center;">
+              <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
                 <input type="date" id="mov-from" class="input-base" value="${esc(ui.movFrom)}" title="Desde" />
                 <input type="date" id="mov-to" class="input-base" value="${esc(ui.movTo)}" title="Hasta" />
               </div>
@@ -2503,12 +2922,13 @@
                     const veh = m.vehicleId ? getVehicleById(m.vehicleId) : null;
                     const isTrans = m.category === "transferencia";
                     const isIng = m.kind === "ingreso";
+                    const isPartner = m.category === "aporte" || m.category === "retiro";
                     return `
                       <tr>
                         <td class="tabular-nums" style="white-space:nowrap; color:var(--muted-foreground);">${fmtDate(m.date)}</td>
                         <td style="white-space:nowrap;"><span class="badge ${isTrans ? "badge-transfer" : isIng ? "badge-ingreso" : "badge-egreso"}">${isTrans ? (isIng ? "Transf. ↓" : "Transf. ↑") : isIng ? "Ingreso" : "Egreso"}</span></td>
                         <td style="font-weight:600; max-width:240px;"><div class="truncate" title="${esc(m.description)}">${esc(m.description)}</div></td>
-                        <td style="white-space:nowrap; color:var(--muted-foreground);">${esc(categoryLabel(m))}</td>
+                        <td style="white-space:nowrap; color:var(--muted-foreground);">${esc(categoryLabel(m))}${isPartner ? ` <span style="margin-left:0.25rem;">${renderUserChip(getMovementPartnerId(m))}</span>` : ""}</td>
                         <td style="white-space:nowrap;"><span style="display:inline-flex; align-items:center; gap:0.35rem;"><span style="width:8px; height:8px; border-radius:999px; background:${esc(box?.color || "#64748b")};"></span>${esc(box?.name || "—")}</span></td>
                         <td style="white-space:nowrap;">${veh ? `<button type="button" data-open-vehicle="${esc(veh.id)}" style="background:none; border:none; padding:0; color:var(--primary); font-weight:600; cursor:pointer;">${esc(veh.brand)} ${esc(veh.model)} (${esc(veh.plate || "S/P")})</button>` : "—"}</td>
                         <td>${renderUserChip(m.updatedBy || m.createdBy)}</td>
@@ -2536,6 +2956,7 @@
         ui.movBox = "todas"; ui.movKind = "todos"; ui.movCat = "todas"; ui.movVehicle = "todos"; ui.movFrom = ""; ui.movTo = ""; ui.movSearch = "";
         renderMovimientos();
       });
+      upgradeDateInputs(el);
       const bindSel = (id, key) => el.querySelector(`#${id}`)?.addEventListener("change", (e) => { ui[key] = e.target.value; renderMovimientos(); });
       bindSel("mov-box", "movBox"); bindSel("mov-kind", "movKind"); bindSel("mov-cat", "movCat");
       bindSel("mov-veh", "movVehicle"); bindSel("mov-from", "movFrom"); bindSel("mov-to", "movTo");
@@ -4024,7 +4445,7 @@
       });
     }
 
-    function openMovementModal({ mode = "egreso", boxId = null, editId = null } = {}) {
+    function openMovementModal({ mode = "egreso", boxId = null, editId = null, subcategory = null, partnerId = null } = {}) {
       const ex = editId ? state.movements.find((m) => m.id === editId) : null;
       const isEdit = !!ex;
       let currentMode = isEdit ? ex.kind : mode;
@@ -4058,6 +4479,10 @@
         el.querySelectorAll("[data-close-modal]").forEach((b) => b.onclick = () => closeModal());
         bindMoneyPreview(el.querySelector("#mf-amount"), el.querySelector("#mf-amount-prev"));
         const dyn = el.querySelector("#mf-dyn");
+        const isPartnerCategory = (mMode, sub) => {
+          const s = normStr(sub).trim();
+          return (mMode === "ingreso" && s === "aporte de socio") || (mMode === "egreso" && s === "retiro de socio");
+        };
 
         const renderDyn = () => {
           if (currentMode === "transferencia") {
@@ -4076,12 +4501,14 @@
           const vehExp = state.categories?.vehicleExpense || [];
           const cats = currentMode === "ingreso" ? genInc : [...genExp, "── Gasto de un vehículo ──", ...vehExp];
           const selBox = ex?.boxId || boxId || state.boxes[0]?.id || "";
-          const selSub = ex?.subcategory || cats[0] || "";
+          const selSub = ex?.subcategory || (subcategory && cats.includes(subcategory) ? subcategory : "") || cats[0] || "";
+          const showPartner = isPartnerCategory(currentMode, selSub);
+          const selPartner = (ex ? getMovementPartnerId(ex) : null) || partnerId || inferPartnerFromBox(selBox) || currentUserId || state.users?.[0]?.id || "";
           dyn.innerHTML = `
             <div class="grid-2">
               <div>
                 <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Caja *</label>
-                <select name="boxId" class="input-base">${state.boxes.map((b) => `<option value="${esc(b.id)}" ${b.id === selBox ? "selected" : ""}>${esc(b.name)} (${fmtMoney(getBoxStats(b.id).balance)})</option>`).join("")}</select>
+                <select name="boxId" id="mf-box" class="input-base">${state.boxes.map((b) => `<option value="${esc(b.id)}" ${b.id === selBox ? "selected" : ""}>${esc(b.name)} (${fmtMoney(getBoxStats(b.id).balance)})</option>`).join("")}</select>
               </div>
               <div>
                 <div style="display:flex; justify-content:space-between; margin-bottom:0.2rem;">
@@ -4098,6 +4525,15 @@
                 </div>
               </div>
             </div>
+            <div id="mf-partner-wrap" class="surface-subtle ${showPartner ? "" : "hidden"}" style="padding:0.75rem; display:flex; flex-direction:column; gap:0.3rem;">
+              <label id="mf-partner-label" style="display:block; font-size:0.75rem; font-weight:700; color:var(--primary);">
+                ${currentMode === "ingreso" ? "¿Qué socio realiza el aporte? *" : "¿Qué socio realiza el retiro? *"}
+              </label>
+              <select name="partnerId" id="mf-partner" class="input-base">
+                ${(state.users || []).map((u) => `<option value="${esc(u.id)}" ${u.id === selPartner ? "selected" : ""}>${esc(u.name)}</option>`).join("")}
+              </select>
+              <div style="font-size:0.72rem; color:var(--muted-foreground);">El saldo de la caja elegida arriba se ajusta automáticamente y queda imputado al socio.</div>
+            </div>
             ${currentMode === "egreso" ? `
               <div>
                 <label style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.2rem;">Asociar a vehículo (opcional)</label>
@@ -4108,6 +4544,27 @@
               </div>
             ` : ""}
           `;
+          const subSel = dyn.querySelector("#mf-subcat");
+          const boxSel = dyn.querySelector("#mf-box");
+          const partnerWrap = dyn.querySelector("#mf-partner-wrap");
+          const partnerSel = dyn.querySelector("#mf-partner");
+          const partnerLabel = dyn.querySelector("#mf-partner-label");
+          let partnerTouched = Boolean(isEdit || partnerId);
+          partnerSel?.addEventListener("change", () => { partnerTouched = true; });
+          subSel?.addEventListener("change", () => {
+            const visible = isPartnerCategory(currentMode, subSel.value);
+            partnerWrap.classList.toggle("hidden", !visible);
+            if (partnerLabel) {
+              partnerLabel.textContent = currentMode === "ingreso" ? "¿Qué socio realiza el aporte? *" : "¿Qué socio realiza el retiro? *";
+            }
+          });
+          boxSel?.addEventListener("change", () => {
+            if (!partnerTouched && partnerSel) {
+              const inferred = inferPartnerFromBox(boxSel.value);
+              if (inferred) partnerSel.value = inferred;
+            }
+          });
+
           const row = dyn.querySelector("#mf-new-cat-row");
           const inp = dyn.querySelector("#mf-new-cat-inp");
           dyn.querySelector("#mf-new-cat-toggle").onclick = () => { row.classList.toggle("hidden"); if (!row.classList.contains("hidden")) inp.focus(); };
@@ -4120,6 +4577,7 @@
               const res = await apiRequest("POST", "/api/categories", { groupKey: gk, name });
               renderDyn();
               dyn.querySelector("#mf-subcat").value = res.name;
+              dyn.querySelector("#mf-subcat").dispatchEvent(new Event("change"));
               toast(`Categoría "${res.name}" agregada`);
             } catch (err) { toast(err.message, "error"); }
           };
@@ -4142,9 +4600,11 @@
           btn.disabled = true;
 
           try {
+            const subVal = String(fd.get("subcategory") || "");
+            const includePartner = currentMode !== "transferencia" && isPartnerCategory(currentMode, subVal);
             const payload = currentMode === "transferencia"
               ? { mode: "transferencia", date: String(fd.get("date") || todayISO()), amount: round2(parseFloat(fd.get("amount")) || 0), fromBoxId: String(fd.get("fromBoxId")), toBoxId: String(fd.get("toBoxId")), description: String(fd.get("description") || "").trim() }
-              : { kind: currentMode, date: String(fd.get("date") || todayISO()), amount: round2(parseFloat(fd.get("amount")) || 0), boxId: String(fd.get("boxId")), subcategory: String(fd.get("subcategory") || ""), vehicleId: currentMode === "egreso" ? (String(fd.get("vehicleId") || "") || null) : null, description: String(fd.get("description") || "").trim() };
+              : { kind: currentMode, date: String(fd.get("date") || todayISO()), amount: round2(parseFloat(fd.get("amount")) || 0), boxId: String(fd.get("boxId")), subcategory: subVal, partnerId: includePartner ? String(fd.get("partnerId") || "") : null, vehicleId: currentMode === "egreso" ? (String(fd.get("vehicleId") || "") || null) : null, description: String(fd.get("description") || "").trim() };
 
             if (isEdit) await apiRequest("PUT", `/api/movements/${encodeURIComponent(ex.id)}`, payload);
             else await apiRequest("POST", "/api/movements", payload);

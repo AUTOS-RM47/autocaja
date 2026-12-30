@@ -120,6 +120,7 @@ create table if not exists public.ac_movements (
   box_id text not null,
   vehicle_id text,
   installment_id text,
+  partner_id text,
   transfer_pair_id text,
   group_id text,
   created_by text,
@@ -255,6 +256,7 @@ insert into public.ac_categories (id, group_key, name, created_by) values
 on conflict (group_key, name) do nothing;`;
 
   const INSTALLMENTS_MIGRATION_SQL = `alter table public.ac_movements add column if not exists installment_id text;
+alter table public.ac_movements add column if not exists partner_id text;
 
 create table if not exists public.ac_installments (
   id text primary key,
@@ -340,6 +342,26 @@ end $$;`;
     if (!err) return false;
     const msg = String(err.message || "").toLowerCase();
     return err.code === "42P01" || err.code === "PGRST205" || msg.includes("ac_installments") || msg.includes("does not exist") || msg.includes("could not find the table");
+  }
+
+  let hasPartnerIdCol = null;
+
+  function isMissingPartnerColError(err) {
+    if (!err) return false;
+    const msg = String(err.message || "").toLowerCase();
+    return msg.includes("partner_id") && (msg.includes("does not exist") || msg.includes("schema cache") || msg.includes("could not find"));
+  }
+
+  function formatPartnerDescription(rawDesc, subcategory, partnerName) {
+    const clean = String(rawDesc || "").trim();
+    if (!partnerName) return clean || subcategory;
+    if (!clean) return `${subcategory} — ${partnerName}`;
+    const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const first = norm(partnerName.split(" ")[0]);
+    if (norm(clean).includes(norm(partnerName)) || (first && norm(clean).includes(first))) {
+      return clean;
+    }
+    return `${clean} (${partnerName})`;
   }
 
   async function hashPinBrowser(pin) {
@@ -516,10 +538,15 @@ end $$;`;
       createdBy: v.created_by, createdAt: v.created_at, updatedBy: v.updated_by, updatedAt: v.updated_at
     }));
 
+    if (Array.isArray(mRes.data) && mRes.data.length > 0) {
+      hasPartnerIdCol = Object.prototype.hasOwnProperty.call(mRes.data[0], "partner_id");
+    }
+
     const movements = (mRes.data || []).map((m) => ({
       id: m.id, date: m.date, kind: m.kind, category: m.category, subcategory: m.subcategory || "",
       description: m.description, amount: Number(m.amount) || 0, boxId: m.box_id,
       vehicleId: m.vehicle_id || null, installmentId: m.installment_id || null,
+      partnerId: m.partner_id || null,
       transferPairId: m.transfer_pair_id || null, groupId: m.group_id || null,
       createdBy: m.created_by, createdAt: m.created_at, updatedBy: m.updated_by, updatedAt: m.updated_at
     }));
@@ -968,17 +995,36 @@ end $$;`;
       const vehicleId = kind === "egreso" && body.vehicleId ? String(body.vehicleId) : null;
       const subcategory = String(body.subcategory || "").trim();
       let category = "gasto_general";
-      if (kind === "ingreso") category = subcategory === "Aporte de socio" ? "aporte" : "ingreso_general";
+      if (kind === "ingreso") category = subcategory.toLowerCase() === "aporte de socio" ? "aporte" : "ingreso_general";
       else if (vehicleId) category = "gasto_vehiculo";
-      else if (subcategory === "Retiro de socio") category = "retiro";
+      else if (subcategory.toLowerCase() === "retiro de socio") category = "retiro";
 
-      const description = String(body.description || "").trim() || subcategory || (kind === "ingreso" ? "Ingreso" : "Egreso");
+      const isPartnerMove = category === "aporte" || category === "retiro";
+      const partnerId = isPartnerMove ? (String(body.partnerId || "").trim() || user.id) : null;
+      let partnerName = "";
+      if (partnerId) {
+        const { data: pu } = await sb.from("ac_users").select("name").eq("id", partnerId).single();
+        partnerName = pu?.name || partnerId;
+      }
+
+      const description = isPartnerMove
+        ? formatPartnerDescription(body.description, subcategory, partnerName)
+        : (String(body.description || "").trim() || subcategory || (kind === "ingreso" ? "Ingreso" : "Egreso"));
       const mvId = uid("mv");
-      await sb.from("ac_movements").insert({
+      const insertRow = {
         id: mvId, date, kind, category, subcategory, description, amount,
         box_id: body.boxId, vehicle_id: vehicleId,
         created_by: user.id, created_at: ts, updated_by: user.id, updated_at: ts
-      });
+      };
+      if (hasPartnerIdCol !== false && partnerId) insertRow.partner_id = partnerId;
+
+      let { error: insErr } = await sb.from("ac_movements").insert(insertRow);
+      if (insErr && isMissingPartnerColError(insErr)) {
+        hasPartnerIdCol = false;
+        delete insertRow.partner_id;
+        ({ error: insErr } = await sb.from("ac_movements").insert(insertRow));
+      }
+      if (insErr) throw new Error(insErr.message);
 
       let summary = `Registró ${kind} (${moneyFmt(amount)})`;
       if (vehicleId) {
@@ -986,7 +1032,7 @@ end $$;`;
         summary = `Cargó gasto ${subcategory || "Vehículo"} (${moneyFmt(amount)}) en ${v ? `${v.brand} ${v.model}` : "vehículo"}`;
       } else {
         const { data: b } = await sb.from("ac_boxes").select("name").eq("id", body.boxId).single();
-        summary = `Registró ${kind} ${subcategory ? `(${subcategory}) ` : ""}${moneyFmt(amount)} en ${b?.name || "caja"}`;
+        summary = `Registró ${kind} ${subcategory ? `(${subcategory}${partnerName ? ` · ${partnerName}` : ""}) ` : ""}${moneyFmt(amount)} en ${b?.name || "caja"}`;
       }
       await addAudit("movement", mvId, "create", summary, user);
       return { ok: true, id: mvId, state: await fetchFullState() };
@@ -1003,15 +1049,36 @@ end $$;`;
       const vehicleId = kind === "egreso" && body.vehicleId ? String(body.vehicleId) : null;
       const subcategory = String(body.subcategory || "").trim();
       let category = ex.category;
-      if (kind === "ingreso") category = subcategory === "Aporte de socio" ? "aporte" : "ingreso_general";
+      if (kind === "ingreso") category = subcategory.toLowerCase() === "aporte de socio" ? "aporte" : "ingreso_general";
       else if (vehicleId) category = "gasto_vehiculo";
-      else if (subcategory === "Retiro de socio") category = "retiro";
+      else if (subcategory.toLowerCase() === "retiro de socio") category = "retiro";
       else category = "gasto_general";
-      const description = String(body.description || "").trim() || subcategory || ex.description;
-      await sb.from("ac_movements").update({
+
+      const isPartnerMove = category === "aporte" || category === "retiro";
+      const partnerId = isPartnerMove ? (String(body.partnerId || "").trim() || ex.partner_id || user.id) : null;
+      let partnerName = "";
+      if (partnerId) {
+        const { data: pu } = await sb.from("ac_users").select("name").eq("id", partnerId).single();
+        partnerName = pu?.name || partnerId;
+      }
+
+      const description = isPartnerMove
+        ? formatPartnerDescription(body.description, subcategory || ex.subcategory, partnerName)
+        : (String(body.description || "").trim() || subcategory || ex.description);
+      const updRow = {
         date: String(body.date || ex.date), category, subcategory, description, amount,
         box_id: String(body.boxId || ex.box_id), vehicle_id: vehicleId, updated_by: user.id, updated_at: ts
-      }).eq("id", mvId);
+      };
+      if (hasPartnerIdCol !== false) updRow.partner_id = partnerId;
+
+      let { error: updErr } = await sb.from("ac_movements").update(updRow).eq("id", mvId);
+      if (updErr && isMissingPartnerColError(updErr)) {
+        hasPartnerIdCol = false;
+        delete updRow.partner_id;
+        ({ error: updErr } = await sb.from("ac_movements").update(updRow).eq("id", mvId));
+      }
+      if (updErr) throw new Error(updErr.message);
+
       await addAudit("movement", mvId, "update", `Editó movimiento "${description}" (${moneyFmt(amount)})`, user);
       return { ok: true, state: await fetchFullState() };
     }
@@ -1300,13 +1367,23 @@ end $$;`;
         }
       }
       if (backup.movements.length) {
-        await sb.from("ac_movements").insert(backup.movements.map((m) => ({
-          id: m.id || uid("mv"), date: m.date || todayISO(), kind: m.kind, category: m.category,
-          subcategory: m.subcategory || "", description: m.description || "", amount: round2(m.amount),
-          box_id: m.boxId, vehicle_id: m.vehicleId || null, installment_id: m.installmentId || null,
-          transfer_pair_id: m.transferPairId || null, group_id: m.groupId || null,
-          created_by: m.createdBy || user.id, updated_by: m.updatedBy || user.id
-        })));
+        const movRows = backup.movements.map((m) => {
+          const row = {
+            id: m.id || uid("mv"), date: m.date || todayISO(), kind: m.kind, category: m.category,
+            subcategory: m.subcategory || "", description: m.description || "", amount: round2(m.amount),
+            box_id: m.boxId, vehicle_id: m.vehicleId || null, installment_id: m.installmentId || null,
+            transfer_pair_id: m.transferPairId || null, group_id: m.groupId || null,
+            created_by: m.createdBy || user.id, updated_by: m.updatedBy || user.id
+          };
+          if (hasPartnerIdCol !== false && m.partnerId) row.partner_id = m.partnerId;
+          return row;
+        });
+        let { error: bmErr } = await sb.from("ac_movements").insert(movRows);
+        if (bmErr && isMissingPartnerColError(bmErr)) {
+          hasPartnerIdCol = false;
+          movRows.forEach((r) => { delete r.partner_id; });
+          await sb.from("ac_movements").insert(movRows);
+        }
       }
       if (Array.isArray(backup.installments) && backup.installments.length) {
         try {

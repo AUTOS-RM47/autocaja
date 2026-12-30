@@ -266,6 +266,7 @@ db.exec(`
 `);
 
 try { db.exec("ALTER TABLE movements ADD COLUMN installment_id TEXT"); } catch (_) {}
+try { db.exec("ALTER TABLE movements ADD COLUMN partner_id TEXT"); } catch (_) {}
 
 function getMeta(key, fallback = null) {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
@@ -530,6 +531,7 @@ function buildFullState() {
     boxId: m.box_id,
     vehicleId: m.vehicle_id || null,
     installmentId: m.installment_id || null,
+    partnerId: m.partner_id || null,
     transferPairId: m.transfer_pair_id || null,
     groupId: m.group_id || null,
     createdBy: m.created_by,
@@ -1303,23 +1305,28 @@ const server = http.createServer(async (req, res) => {
       const subcategory = String(body.subcategory || "").trim();
       let category = body.category || "gasto_general";
       if (kind === "ingreso") {
-        category = subcategory === "Aporte de socio" ? "aporte" : "ingreso_general";
+        category = subcategory.toLowerCase() === "aporte de socio" ? "aporte" : "ingreso_general";
       } else {
         if (vehicleId) category = "gasto_vehiculo";
-        else if (subcategory === "Retiro de socio") category = "retiro";
+        else if (subcategory.toLowerCase() === "retiro de socio") category = "retiro";
         else category = "gasto_general";
       }
 
-      const description = String(body.description || "").trim() || subcategory || (kind === "ingreso" ? "Ingreso" : "Egreso");
+      const partnerId = (category === "aporte" || category === "retiro")
+        ? (String(body.partnerId || "").trim() || user.id)
+        : null;
+      const partnerUser = partnerId ? db.prepare("SELECT id, name FROM users WHERE id = ?").get(partnerId) : null;
+      const rawDesc = String(body.description || "").trim();
+      const description = rawDesc || (partnerUser ? `${subcategory} — ${partnerUser.name}` : (subcategory || (kind === "ingreso" ? "Ingreso" : "Egreso")));
       const mvId = uid("mv");
       summary = vehicleId
         ? `Cargó gasto ${subcategory || "Vehículo"} (${moneyFmt(amount)}) en ${veh.brand} ${veh.model}`
-        : `Registró ${kind} ${subcategory ? `(${subcategory}) ` : ""}${moneyFmt(amount)} en ${box.name}`;
+        : `Registró ${kind} ${subcategory ? `(${subcategory}${partnerUser ? ` · ${partnerUser.name}` : ""}) ` : ""}${moneyFmt(amount)} en ${box.name}`;
 
       runTx(() => {
         db.prepare(
-          "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)"
-        ).run(mvId, date, kind, category, subcategory, description, amount, boxId, vehicleId, user.id, ts, user.id, ts);
+          "INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, partner_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)"
+        ).run(mvId, date, kind, category, subcategory, description, amount, boxId, vehicleId, partnerId, user.id, ts, user.id, ts);
         logAudit("movement", mvId, "create", summary, user);
         bumpRevision();
       });
@@ -1345,19 +1352,24 @@ const server = http.createServer(async (req, res) => {
       const subcategory = String(body.subcategory || "").trim();
       let category = existing.category;
       if (kind === "ingreso") {
-        category = subcategory === "Aporte de socio" ? "aporte" : "ingreso_general";
+        category = subcategory.toLowerCase() === "aporte de socio" ? "aporte" : "ingreso_general";
       } else {
         if (vehicleId) category = "gasto_vehiculo";
-        else if (subcategory === "Retiro de socio") category = "retiro";
+        else if (subcategory.toLowerCase() === "retiro de socio") category = "retiro";
         else category = "gasto_general";
       }
-      const description = String(body.description || "").trim() || subcategory || existing.description;
+      const partnerId = (category === "aporte" || category === "retiro")
+        ? (String(body.partnerId || "").trim() || existing.partner_id || user.id)
+        : null;
+      const partnerUser = partnerId ? db.prepare("SELECT id, name FROM users WHERE id = ?").get(partnerId) : null;
+      const rawDesc = String(body.description || "").trim();
+      const description = rawDesc || (partnerUser ? `${subcategory} — ${partnerUser.name}` : (subcategory || existing.description));
       const summary = `Editó movimiento "${description}" (${moneyFmt(amount)})`;
 
       runTx(() => {
         db.prepare(
-          "UPDATE movements SET date = ?, category = ?, subcategory = ?, description = ?, amount = ?, box_id = ?, vehicle_id = ?, updated_by = ?, updated_at = ? WHERE id = ?"
-        ).run(String(body.date || existing.date), category, subcategory, description, amount, boxId, vehicleId, user.id, nowISO(), mvId);
+          "UPDATE movements SET date = ?, category = ?, subcategory = ?, description = ?, amount = ?, box_id = ?, vehicle_id = ?, partner_id = ?, updated_by = ?, updated_at = ? WHERE id = ?"
+        ).run(String(body.date || existing.date), category, subcategory, description, amount, boxId, vehicleId, partnerId, user.id, nowISO(), mvId);
         logAudit("movement", mvId, "update", summary, user);
         bumpRevision();
       });
@@ -1719,11 +1731,11 @@ const server = http.createServer(async (req, res) => {
             }
           }
 
-          const insMov = db.prepare("INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+          const insMov = db.prepare("INSERT INTO movements (id, date, kind, category, subcategory, description, amount, box_id, vehicle_id, installment_id, partner_id, transfer_pair_id, group_id, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
           for (const m of backup.movements) {
             insMov.run(
               m.id || uid("mv"), m.date || todayISO(), m.kind, m.category, m.subcategory || "",
-              m.description || "", round2(m.amount), m.boxId, m.vehicleId || null, m.installmentId || null, m.transferPairId || null, m.groupId || null,
+              m.description || "", round2(m.amount), m.boxId, m.vehicleId || null, m.installmentId || null, m.partnerId || null, m.transferPairId || null, m.groupId || null,
               m.createdBy || user.id, m.createdAt || ts, m.updatedBy || user.id, m.updatedAt || ts
             );
           }

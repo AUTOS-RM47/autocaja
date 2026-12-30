@@ -89,6 +89,7 @@ create table if not exists public.ac_movements (
   box_id text not null,
   vehicle_id text,
   installment_id text,
+  partner_id text,
   transfer_pair_id text,
   group_id text,
   created_by text,
